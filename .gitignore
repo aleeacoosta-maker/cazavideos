@@ -1,0 +1,10 @@
+# Programas que hay que descargar aparte (ver README.md)
+*.exe
+
+# Ajustes de cada persona
+ajustes.json
+
+# Enlaces que llegan de otro programa y descargas a medias
+entrantes/
+*.part
+*.ytdl

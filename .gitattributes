@@ -1,0 +1,2 @@
+# PowerShell 5.1 necesita los .ps1 tal cual: UTF-8 con BOM y saltos de Windows.
+* -text
