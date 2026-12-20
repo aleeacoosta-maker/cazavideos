@@ -2,9 +2,21 @@
 
 Qué cambió en cada versión, de la más nueva a la más antigua. El código de las anteriores está en [versiones-anteriores](versiones-anteriores); para usar una, copia dentro de su carpeta los `.exe` que pide el [README](README.md).
 
+## v3 · Aspecto moderno y ajustes que se recuerdan
+
+18 a 20 de diciembre de 2026 · Versión actual
+
+- Colores, botones y tabla nuevos.
+- Recuerda la carpeta, la calidad y el tamaño de la ventana.
+- Botón Pegar, arrastrar enlaces desde el navegador y menú con el clic derecho.
+- Aviso de Windows al terminar y progreso en la barra de tareas.
+- Puede recibir enlaces de otro programa por la carpeta `entrantes`.
+
+![La misma pantalla con el aspecto nuevo](capturas/v3.png)
+
 ## v2 · Un solo programa
 
-18 de diciembre de 2026 · Versión actual
+18 de diciembre de 2026 · [Código de esta versión](versiones-anteriores/v2)
 
 - Los tres programas se unen en uno.
 - Al abrirlo pregunta de qué sitio quieres descargar, y se puede cambiar sin perder la lista.
