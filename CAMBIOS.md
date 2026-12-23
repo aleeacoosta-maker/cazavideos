@@ -2,6 +2,14 @@
 
 Qué cambió en cada versión, de la más nueva a la más antigua. El código de las anteriores está en [versiones-anteriores](versiones-anteriores); para usar una, copia dentro de su carpeta los `.exe` que pide el [README](README.md).
 
+## macOS 1 · Primera versión para Mac
+
+23 de diciembre de 2026 · [Código](macos) · En pruebas
+
+- El mismo diseño, los mismos sitios y las mismas funciones que la de Windows, hechos en Python.
+- Un instalador crea la aplicación en el Mac.
+- La versión de Windows no cambia: sigue siendo la 9.
+
 ## v9 · Nombre propio: Cazavídeos
 
 23 de diciembre de 2026 · Versión actual

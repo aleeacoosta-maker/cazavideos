@@ -1,6 +1,6 @@
 # Cazavídeos
 
-**Pega el enlace y caza el vídeo.** Un descargador para Windows que guarda vídeos en mp4, varios a la vez, desde **ok.ru, Yandex, YouTube, TikTok, Twitch y Archive.org**. Está hecho en PowerShell con Windows Forms y usa [yt-dlp](https://github.com/yt-dlp/yt-dlp) para descargar.
+**Pega el enlace y caza el vídeo.** Un descargador para Windows y Mac que guarda vídeos en mp4, varios a la vez, desde **ok.ru, Yandex, YouTube, TikTok, Twitch y Archive.org**. La versión de Windows está hecha en PowerShell con Windows Forms y la de Mac, en Python. Las dos usan [yt-dlp](https://github.com/yt-dlp/yt-dlp) para descargar.
 
 ![Página de inicio con una descarga en marcha y otra terminada](capturas/v9.png)
 
@@ -16,7 +16,13 @@
 
 El programa ha pasado por nueve versiones. En **[CAMBIOS.md](CAMBIOS.md)** está qué cambió en cada una, con una captura, y en **[versiones-anteriores](versiones-anteriores)** está el código de todas las anteriores.
 
-## Instalación
+## Instalación en Mac
+
+Los pasos están en **[macos](macos)**. Es para los Mac con chip de Apple y macOS 15 o posterior.
+
+> En pruebas: esta versión es nueva y todavía se está probando en Mac.
+
+## Instalación en Windows
 
 Necesitas Windows 10 u 11. Los programas que usa no están aquí porque pesan demasiado: hay que descargarlos aparte.
 
