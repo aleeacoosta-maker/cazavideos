@@ -1,0 +1,40 @@
+# Instala y prueba la versión de macOS en un Mac de GitHub cada vez que cambia.
+name: macOS
+on:
+  push:
+    paths: ['macos/**', '.github/workflows/macos.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probar:
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-15, macos-latest]
+    runs-on: ${{ matrix.mac }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar como lo haría cualquiera
+        run: bash macos/instalar.sh
+      - name: Abrir la aplicación instalada
+        run: |
+          plutil -lint "$HOME/Applications/Cazavídeos.app/Contents/Info.plist"
+          open "$HOME/Applications/Cazavídeos.app"
+          sleep 8
+          mkdir -p capturas-mac
+          screencapture -x capturas-mac/0-aplicacion.png
+          pgrep -fl Resources/cazavideos.py
+          pkill -f Resources/cazavideos.py
+      - name: Descargar, pausar y reanudar
+        run: |
+          for p in /opt/homebrew/bin/python3 /opt/homebrew/bin/python3.[0-9]*; do
+            "$p" -c 'import tkinter' 2>/dev/null && exec "$p" macos/probar.py capturas-mac
+          done
+          exit 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: capturas-${{ matrix.mac }}
+          path: capturas-mac

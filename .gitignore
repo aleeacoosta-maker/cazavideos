@@ -8,3 +8,7 @@ ajustes.json
 entrantes/
 *.part
 *.ytdl
+
+# Lo que crean Python y la prueba de macOS
+__pycache__/
+capturas-mac/
