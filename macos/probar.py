@@ -22,6 +22,7 @@ import cazavideos  # noqa: E402
 import nucleo  # noqa: E402
 
 ARCHIVE = 'https://archive.org/details/BigBuckBunny_124'
+OTRO = 'https://archive.org/details/ElephantsDream'
 YOUTUBE = 'https://www.youtube.com/watch?v=aqz-KE-bpKQ'
 fallos = []
 raiz = tk.Tk()
@@ -44,9 +45,23 @@ def ver(que, bien, detalle=''):
 
 
 def captura(nombre):
+    """Solo la ventana, con su barra de título."""
     esperar(0.7)
-    p = subprocess.Popen(['screencapture', '-x', str(capturas / f'{nombre}.png')])
+    zona = f'{raiz.winfo_rootx()},{raiz.winfo_rooty() - 28},{raiz.winfo_width()},{raiz.winfo_height() + 28}'
+    p = subprocess.Popen(['screencapture', '-x', '-R', zona, str(capturas / f'{nombre}.png')])
     esperar(15, lambda: p.poll() is not None)
+
+
+def no_caben():
+    """Lo que sale cortado, para no tener que verlo en las capturas."""
+    raiz.update()
+    cajas = [*v.de_carpeta, v.calidad, v.a_la_vez, *(b for b in v.botones.values() if b.winfo_manager())]
+    mal = [b.cget('text') if b.winfo_class() == 'TButton' else 'lista' for b in cajas if b.winfo_width() < b.winfo_reqwidth()]
+    if v.cuadro_carpeta.winfo_width() < 150:
+        mal.append('carpeta')
+    if v.lista.winfo_ismapped() and sum(v.lista.column(c, 'width') for c in ('#0', *v.lista['columns'])) > v.lista.winfo_width():
+        mal.append('columnas')
+    return mal
 
 
 print('Python', sys.version.split()[0], '| Tk', raiz.tk.call('info', 'patchlevel'), '|', raiz.tk.call('tk', 'windowingsystem'))
@@ -56,16 +71,22 @@ for n in ('yt-dlp', 'ffmpeg', 'deno'):
     ver(f'encuentra {n}', nucleo.herramienta(n), nucleo.herramienta(n))
 v.carpeta.set(str(bajadas))
 v.mirar_ultimos()
+raiz.geometry('1000x660+0+30')
 captura('1-inicio')
+ver('en la ventana más pequeña cabe todo', not no_caben(), no_caben())
 
 v.poner_texto(YOUTUBE + ARCHIVE)
 esperar(0.5)
 ver('separa y reconoce los enlaces', v.pista['text'] == '2 enlaces: 1 de YouTube y 1 de Archive.org.', v.pista['text'])
+v.poner_texto(f'{ARCHIVE}\n{OTRO}')
 v.calidad.set('Hasta 720p')
 v.descargar()
-yt, ar = v.cola.descargas
-ver('empieza a bajar', esperar(60, lambda: ar.progreso > 3), f'{ar.progreso:.0f} %')
+ar, otro = v.cola.descargas
+for d in (ar, otro):
+    d.mas += ['--limit-rate', '6M']  # Sin límite acabarían antes de poder pausarlas.
+ver('bajan dos a la vez', esperar(60, lambda: ar.progreso > 3 and otro.progreso > 3), f'{ar.progreso:.0f} % y {otro.progreso:.0f} %')
 captura('2-bajando')
+ver('con la lista también cabe todo', not no_caben(), no_caben())
 v.cola.hacer('Pausar', [ar])
 ver('pausa', esperar(10, lambda: ar.estado in ('En pausa', 'Listo')), f'{ar.estado} {ar.progreso:.0f} %')
 if ar.estado == 'En pausa':
@@ -81,10 +102,14 @@ if ar.archivo:
     r = subprocess.run([nucleo.herramienta('ffprobe'), '-v', 'error', '-show_entries', 'stream=codec_name:format=duration',
                         '-of', 'csv=p=0', ar.archivo], capture_output=True, text=True, check=False)
     ver('el vídeo se lee bien', r.returncode == 0 and 'h264' in r.stdout, r.stdout.replace('\n', ' ') + r.stderr)
+ver('termina el otro', esperar(120, lambda: otro.estado in nucleo.ACABADAS) and otro.estado == 'Listo', f'{otro.estado} {otro.tamano} {otro.motivo}')
+captura('4-final')
+v.poner_texto(YOUTUBE)
+v.descargar()
+yt = v.cola.descargas[-1]
 esperar(120, lambda: yt.estado in nucleo.ACABADAS)
 # YouTube suele rechazar a los ordenadores de los centros de datos: se anota, pero no cuenta como fallo.
 print('YouTube:', yt.estado, yt.calidad, yt.tamano, yt.motivo[:160])
-captura('4-final')
 
 proc = None
 v.poner_texto(ARCHIVE)

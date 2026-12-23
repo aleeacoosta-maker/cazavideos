@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Cazavídeos para macOS: la ventana. Lo demás (enlaces, calidad, cola) está en nucleo.py."""
+import ctypes
+import ctypes.util
 import os
 import re
 import subprocess
@@ -79,8 +81,9 @@ class Ventana:
 
         raiz.title(NOMBRE)
         raiz.configure(bg=FONDO)
-        raiz.minsize(1000, 640)
-        raiz.geometry(self.ajustes['ventana'] or '1100x720')
+        raiz.minsize(1000, 660)
+        ancho, alto = map(int, (self.ajustes['ventana'] or '1160x760').split('x'))
+        raiz.geometry(f'{min(ancho, raiz.winfo_screenwidth())}x{min(alto, raiz.winfo_screenheight() - 80)}')
         if ES_MAC:
             self._aspecto_claro()
         self._letras()
@@ -123,6 +126,7 @@ class Ventana:
         e.configure('Lista.Treeview', background=BLANCO, fieldbackground=BLANCO, foreground=TEXTO,
                     font=self.letras['normal'], rowheight=30, borderwidth=0)
         e.map('Lista.Treeview', background=[('selected', '#DBEAFE')], foreground=[('selected', TEXTO)])
+        e.configure('Lista.Treeview.Item', padding=(4, 0))
         e.configure('Lista.Treeview.Heading', font=self.letras['fuerte'], foreground=SUAVE)
         # Sin la flecha de abrir y cerrar ramas: aquí ninguna fila tiene otras dentro.
         e.layout('Lista.Treeview.Item', [('Treeitem.padding', {'sticky': 'nswe', 'children': [
@@ -145,7 +149,7 @@ class Ventana:
         self._texto(c, NOMBRE, 'pestana', BLANCO).pack(side='left')
 
     def _pestanas(self):
-        lateral = tk.Frame(self.raiz, bg=CABECERA, width=184)
+        lateral = tk.Frame(self.raiz, bg=CABECERA, width=178)
         lateral.pack(side='right', fill='y')
         lateral.pack_propagate(False)
         self.pestanas = {'Inicio': Pestana(lateral, 'Inicio', '', AZUL, self.elegir, self.letras)}
@@ -156,7 +160,7 @@ class Ventana:
 
     def _pagina(self):
         p = tk.Frame(self.raiz, bg=FONDO)
-        p.pack(side='left', fill='both', expand=True, padx=28, pady=(18, 16))
+        p.pack(side='left', fill='both', expand=True, padx=22, pady=(18, 16))
         self.titulo = self._texto(p, letra='titulo')
         self.titulo.pack()
         self.subtitulo = self._texto(p, letra='pequena', color=SUAVE)
@@ -169,10 +173,23 @@ class Ventana:
                             relief='flat', bd=0, highlightthickness=0, padx=10, pady=8, undo=True)
         self.caja.pack(fill='x', padx=2, pady=2)
         self.hueco = tk.Label(self.caja, text=f'Pega aquí tus enlaces ({SIGNO}V), uno por línea.', bg=BLANCO, fg=SUAVE,
-                              font=self.letras['normal'], cursor='xterm')
+                              font=self.letras['normal'], cursor='xterm', bd=0, padx=0, pady=0)
         self.hueco.bind('<Button-1>', lambda e: self.caja.focus_set())
         self.pista = self._texto(p, letra='pequena', color=SUAVE, anchor='w')
         self.pista.pack(fill='x', pady=(4, 6))
+
+        # La carpeta va en su propia línea: en un Mac los botones ocupan más y no cabría todo.
+        f = tk.Frame(p, bg=FONDO)
+        f.pack(fill='x', pady=(0, 8))
+        self._texto(f, 'Guardar en', color=SUAVE).pack(side='left')
+        self.carpeta = tk.StringVar(master=self.raiz, value=self.ajustes['carpeta'])
+        self.de_carpeta = [ttk.Button(f, text='Abrir', command=self.abrir_carpeta),
+                           ttk.Button(f, text='Cambiar', command=self.elegir_carpeta)]
+        for b in self.de_carpeta:
+            b.pack(side='right', padx=(4, 0))
+        self.cuadro_carpeta = tk.Entry(f, textvariable=self.carpeta, state='readonly', readonlybackground=BLANCO, fg=TEXTO,
+                                       relief='flat', font=self.letras['normal'], highlightthickness=1, highlightbackground=BORDE)
+        self.cuadro_carpeta.pack(side='left', fill='x', expand=True, padx=(6, 4), ipady=3)
 
         f = tk.Frame(p, bg=FONDO)
         f.pack(fill='x')
@@ -186,14 +203,7 @@ class Ventana:
         self.a_la_vez.pack(side='left', padx=(6, 12))
         for c in (self.calidad, self.a_la_vez):
             c.bind('<<ComboboxSelected>>', self._cambia_opcion)
-        self._texto(f, 'Guardar en', color=SUAVE).pack(side='left')
         BotonAzul(f, 'Descargar', self.descargar, self.letras['fuerte']).pack(side='right', padx=(10, 0))
-        ttk.Button(f, text='Abrir', command=self.abrir_carpeta, width=6).pack(side='right')
-        ttk.Button(f, text='Cambiar', command=self.elegir_carpeta, width=8).pack(side='right', padx=4)
-        self.carpeta = tk.StringVar(master=self.raiz, value=self.ajustes['carpeta'])
-        tk.Entry(f, textvariable=self.carpeta, state='readonly', readonlybackground=BLANCO, fg=TEXTO, relief='flat',
-                 font=self.letras['normal'], highlightthickness=1, highlightbackground=BORDE
-                 ).pack(side='left', fill='x', expand=True, padx=(6, 4), ipady=3)
 
         f = tk.Frame(p, bg=FONDO)
         f.pack(fill='x', pady=(12, 6))
@@ -218,10 +228,14 @@ class Ventana:
 
         self.zona = tk.Frame(p, bg=BORDE)
         self.zona.pack(fill='both', expand=True)
-        self.lista = self._tabla(('sitio', 'Sitio', 88), ('video', 'Vídeo', 0), ('calidad', 'Calidad', 66),
-                                 ('estado', 'Estado', 112), ('tamano', 'Tamaño', 82), ('velocidad', 'Velocidad', 88),
-                                 ('queda', 'Queda', 58), primera=('Progreso', 146))
-        self.ultimos = self._tabla(('tamano', 'Tamaño', 100), ('fecha', 'Fecha', 150), primera=('Vídeo', 0))
+        # De cada columna se da lo más largo que puede salir; la que no lo lleva ocupa el resto.
+        self.lista = self._tabla(('sitio', 'Sitio', 'Archive.org'), ('video', 'Vídeo', ''), ('calidad', 'Calidad', '1080p'),
+                                 ('estado', 'Estado', 'Bajando sonido'), ('tamano', 'Tamaño', '~999,9 MB'),
+                                 ('velocidad', 'Velocidad', '99,9 MB/s'), ('queda', 'Queda', '00:00:00'),
+                                 primera=('Progreso', '100 %'))
+        self.lista.column('#0', width=self.lista.column('#0', 'width') + 74)  # Sitio para la barra.
+        self.ultimos = self._tabla(('tamano', 'Tamaño', '~999,9 MB'), ('fecha', 'Fecha', '00/00/0000 00:00'),
+                                   primera=('Vídeo', ''))
         self.vacio = tk.Label(self.zona, text='Todavía no hay ninguno.\nCuando descargues un vídeo, saldrá aquí.',
                               bg=BLANCO, fg=SUAVE, font=self.letras['normal'])
         self.lista.bind('<<TreeviewSelect>>', lambda e: self.mirar_botones())
@@ -234,9 +248,10 @@ class Ventana:
 
     def _tabla(self, *columnas, primera):
         t = ttk.Treeview(self.zona, style='Lista.Treeview', columns=[c[0] for c in columnas], selectmode='extended')
-        for id_, texto, ancho in (('#0', *primera), *columnas):
+        for id_, texto, largo in (('#0', *primera), *columnas):
+            ancho = max(self.letras['fuerte'].measure(texto), self.letras['normal'].measure(largo)) + 16
             t.heading(id_, text=texto, anchor='w')
-            t.column(id_, width=ancho or 170, minwidth=ancho or 120, stretch=not ancho, anchor='w')
+            t.column(id_, width=ancho if largo else 170, minwidth=ancho if largo else 90, stretch=not largo, anchor='w')
         barra = ttk.Scrollbar(t, command=t.yview)
         t.configure(yscrollcommand=lambda a, b: barra.place_forget() if float(a) <= 0 and float(b) >= 1
                     else (barra.set(a, b), barra.place(relx=1, rely=0, relheight=1, anchor='ne')))
@@ -320,7 +335,7 @@ class Ventana:
         if texto:
             self.hueco.place_forget()
         else:
-            self.hueco.place(x=8, y=6)
+            self.hueco.place(x=0, y=0)
         nombres = list(SITIOS)
         if not texto.strip():
             self._pista(f'Sirven enlaces de {self.sitio.nombre}.' if self.sitio
@@ -571,7 +586,29 @@ def mostrar(ruta):
         subprocess.Popen(['explorer', f'/select,{ruta}'])
 
 
+def poner_nombre_en_el_menu():
+    """Sin esto, la barra de menús de macOS dice "Python". Hay que hacerlo antes de abrir la ventana."""
+    objc = ctypes.CDLL(ctypes.util.find_library('objc'))
+    objc.objc_getClass.restype = objc.sel_registerName.restype = ctypes.c_void_p
+    objc.objc_getClass.argtypes = objc.sel_registerName.argtypes = [ctypes.c_char_p]
+
+    def llamar(objeto, metodo, *args, tipo=ctypes.c_void_p):
+        f = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, *[tipo] * len(args))(('objc_msgSend', objc))
+        return f(objeto, objc.sel_registerName(metodo), *args)
+
+    def texto(t):
+        return llamar(objc.objc_getClass(b'NSString'), b'stringWithUTF8String:', t.encode(), tipo=ctypes.c_char_p)
+    datos = llamar(llamar(objc.objc_getClass(b'NSBundle'), b'mainBundle'), b'infoDictionary')
+    if datos:
+        llamar(datos, b'setObject:forKey:', texto(NOMBRE), texto('CFBundleName'))
+
+
 def main():
+    if ES_MAC:
+        try:
+            poner_nombre_en_el_menu()
+        except (OSError, AttributeError, TypeError):
+            pass
     raiz = tk.Tk(className=NOMBRE)
     Ventana(raiz)
     raiz.mainloop()
