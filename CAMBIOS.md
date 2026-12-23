@@ -2,9 +2,18 @@
 
 Qué cambió en cada versión, de la más nueva a la más antigua. El código de las anteriores está en [versiones-anteriores](versiones-anteriores); para usar una, copia dentro de su carpeta los `.exe` que pide el [README](README.md).
 
-## v7 · Pausar, reanudar y elegir la calidad en el inicio
+## v8 · Elegir la carpeta en el inicio
 
 23 de diciembre de 2026 · Versión actual
+
+- La carpeta donde se guardan los vídeos se ve y se cambia en el inicio.
+- Botón para abrirla.
+
+![Calidad, carpeta y descarga en la misma fila](capturas/v8.png)
+
+## v7 · Pausar, reanudar y elegir la calidad en el inicio
+
+23 de diciembre de 2026 · [Código de esta versión](versiones-anteriores/v7)
 
 - Botones para pausar, reanudar y cancelar una descarga o todas.
 - La lista de descargas se ve en el inicio, con la calidad real de cada vídeo.

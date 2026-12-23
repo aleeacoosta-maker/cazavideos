@@ -483,8 +483,24 @@ function Add-DesdeInicio {
     [void]$txtInicio.Focus()
 }
 
-function Update-DondeGuarda {
-    $lblInicioCarpeta.Text = "Los vídeos se guardarán en $($txtCarpeta.Text)"
+function Select-Carpeta {
+    # Vale para los enlaces que se añadan después: los de la lista ya tienen la suya.
+    $dlg = New-Object Windows.Forms.FolderBrowserDialog
+    $dlg.Description = 'Elige dónde guardar los vídeos'
+    $dlg.SelectedPath = $txtCarpeta.Text
+    if ($dlg.ShowDialog($form) -eq 'OK') { $txtCarpeta.Text = $dlg.SelectedPath; Save-Ajustes }
+    $dlg.Dispose()
+}
+
+function Open-Carpeta {
+    if (Test-Path -LiteralPath $txtCarpeta.Text) { Start-Process explorer.exe -ArgumentList "`"$($txtCarpeta.Text)`"" }
+}
+
+function Update-Carpeta {
+    # La carpeta se ve en las dos páginas; los últimos vídeos son los de esa carpeta.
+    $txtCarpetaInicio.Text = $txtCarpeta.Text
+    foreach ($c in $txtCarpetaInicio, $txtCarpeta) { $ayuda.SetToolTip($c, $txtCarpeta.Text) }
+    Update-Inicio
 }
 
 function Update-Inicio {
@@ -1187,7 +1203,7 @@ $titulo.TextAlign = 'MiddleCenter'
 $sub = Add-Etiqueta $caja 0 42 816 'Pega uno o varios enlaces, aunque sean de sitios distintos: el programa los reconoce.' 'Top, Left' $null $script:col.Suave
 $sub.TextAlign = 'MiddleCenter'
 
-$tarjeta = Add-Control $caja 'Panel' 0 76 816 134 '' 'Top, Left'
+$tarjeta = Add-Control $caja 'Panel' 0 76 816 156 '' 'Top, Left'
 $txtInicio = New-Object Windows.Forms.TextBox
 $txtInicio.Multiline = $true
 $txtInicio.ScrollBars = 'Vertical'
@@ -1205,18 +1221,28 @@ $lblHueco.Add_Paint({
     param($origen, $e)
     [Windows.Forms.TextRenderer]::DrawText($e.Graphics, "Pega aquí tus enlaces (Ctrl+V), uno por línea.`nTambién puedes arrastrarlos desde el navegador.", $script:letra, $origen.ClientRectangle, $script:col.Suave, [Windows.Forms.TextFormatFlags]'Left, Top, NoPadding')
 })
-$lblPista = Add-Control $tarjeta 'Label' 0 98 400 36 '' 'Top, Left'
+$lblPista = Add-Control $tarjeta 'Label' 0 94 816 20 '' 'Top, Left'
 $lblPista.Font = $script:letraPequena
 $lblPista.TextAlign = 'MiddleLeft'
-$lblCalidad = Add-Control $tarjeta 'Label' 404 98 66 36 'Calidad' 'Top, Left'
-$lblCalidad.ForeColor = $script:col.Suave
-$lblCalidad.TextAlign = 'MiddleRight'
-$cmbCalidadInicio = Add-Calidad $tarjeta 476 102 180
-$btnInicio = Add-Boton $tarjeta 666 98 150 'Descargar' 'Top, Left' $true
+$lblCalidad = Add-Control $tarjeta 'Label' 0 120 56 36 'Calidad' 'Top, Left'
+$cmbCalidadInicio = Add-Calidad $tarjeta 58 123 126
+$lblGuardar = Add-Control $tarjeta 'Label' 196 120 78 36 'Guardar en' 'Top, Left'
+foreach ($l in $lblCalidad, $lblGuardar) { $l.ForeColor = $script:col.Suave; $l.TextAlign = 'MiddleLeft' }
+$txtCarpetaInicio = New-Object Windows.Forms.TextBox
+$txtCarpetaInicio.ReadOnly = $true
+$txtCarpetaInicio.BorderStyle = 'None'
+$txtCarpetaInicio.BackColor = $script:col.Blanco
+$marcoCarpetaInicio = Add-Marco $tarjeta 276 123 206 30 'Top, Left' $txtCarpetaInicio 5
+$btnCarpetaInicio = Add-Boton $tarjeta 488 123 84 'Cambiar' 'Top, Left' $false
+$btnAbrirInicio = Add-Boton $tarjeta 578 123 72 'Abrir' 'Top, Left' $false
+$btnCarpetaInicio.Height = 30
+$btnAbrirInicio.Height = 30
+$btnInicio = Add-Boton $tarjeta 666 120 150 'Descargar' 'Top, Left' $true
+$ayuda = New-Object Windows.Forms.ToolTip
 
 # Las descargas. La tabla es la misma que la de las pestañas: cambia de sitio con la página.
 $letraTitulo = New-Object Drawing.Font('Segoe UI Semibold', 11)
-$pnlLista = Add-Control $caja 'Panel' 0 224 816 288 '' 'Top, Left'
+$pnlLista = Add-Control $caja 'Panel' 0 248 816 288 '' 'Top, Left'
 $pnlLista.Visible = $false
 [void](Add-Etiqueta $pnlLista 0 0 270 'Descargas' 'Top, Left' $letraTitulo $script:col.Texto)
 $lblResumen = Add-Etiqueta $pnlLista 0 21 274 '' 'Top, Left' $script:letraPequena $script:col.Suave
@@ -1227,7 +1253,7 @@ $btnQuitarInicio = Add-Boton $pnlLista 666 0 150 'Quitar terminadas' 'Top, Left'
 $huecoInicio = Add-Control $pnlLista 'Panel' 0 46 816 242 '' 'Top, Left'
 
 # Los últimos vídeos.
-$pnlUltimos = Add-Control $caja 'Panel' 0 224 816 288 '' 'Top, Left'
+$pnlUltimos = Add-Control $caja 'Panel' 0 248 816 288 '' 'Top, Left'
 [void](Add-Etiqueta $pnlUltimos 0 14 400 'Últimos vídeos descargados' 'Top, Left' $letraTitulo $script:col.Texto)
 $lblDoble = Add-Etiqueta $pnlUltimos 516 16 300 'Doble clic para verlo' 'Top, Left' $script:letraPequena $script:col.Suave
 $lblDoble.TextAlign = 'TopRight'
@@ -1245,9 +1271,7 @@ $lblSinVideos.TextAlign = 'MiddleCenter'
 $lblSinVideos.Text = "Todavía no hay ninguno.`nCuando descargues un vídeo, saldrá aquí."
 $ultimos.Parent.Controls.Add($lblSinVideos)
 $lblSinVideos.BringToFront()
-$lblInicioCarpeta = Add-Etiqueta $caja 0 518 816 '' 'Top, Left' $script:letraPequena $script:col.Suave
-$lblInicioCarpeta.TextAlign = 'MiddleCenter'
-$lblInicioCarpeta.AutoEllipsis = $true
+
 
 # Página de descargas.
 $lblUrls = Add-Etiqueta $pnlDescargas 20 16 600 '' 'Top, Left' (New-Object Drawing.Font('Segoe UI Semibold', 11)) $script:col.Texto
@@ -1373,20 +1397,13 @@ $timer.Add_Tick({
     try { Receive-Entrantes } catch { Write-Registro "No se pudieron leer los enlaces del buscador: $($_.Exception.Message)" }
     Update-Cola
 })
-$btnAbrir.Add_Click({
-    if (Test-Path -LiteralPath $txtCarpeta.Text) { Start-Process explorer.exe -ArgumentList "`"$($txtCarpeta.Text)`"" }
-})
-$btnCarpeta.Add_Click({
-    $dlg = New-Object Windows.Forms.FolderBrowserDialog
-    $dlg.SelectedPath = $txtCarpeta.Text
-    if ($dlg.ShowDialog($form) -eq 'OK') { $txtCarpeta.Text = $dlg.SelectedPath; Save-Ajustes }
-    $dlg.Dispose()
-})
-$txtCarpeta.Add_TextChanged({ Update-DondeGuarda })
+foreach ($b in $btnCarpeta, $btnCarpetaInicio) { $b.Add_Click({ Select-Carpeta }) }
+foreach ($b in $btnAbrir, $btnAbrirInicio) { $b.Add_Click({ Open-Carpeta }) }
+$txtCarpeta.Add_TextChanged({ Update-Carpeta })
 # La calidad se elige en cualquiera de las dos páginas.
 $cmbCalidad.Add_SelectedIndexChanged({ $cmbCalidadInicio.SelectedIndex = $cmbCalidad.SelectedIndex })
 $cmbCalidadInicio.Add_SelectedIndexChanged({ $cmbCalidad.SelectedIndex = $cmbCalidadInicio.SelectedIndex })
-Update-DondeGuarda
+Update-Carpeta
 $txtUrls.Add_TextChanged({ Split-Pegados $txtUrls })
 $txtUrls.Add_KeyDown({
     param($origen, $e)
