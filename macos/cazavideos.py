@@ -112,14 +112,10 @@ class Ventana:
 
     def _letras(self):
         familia = tkfont.nametofont('TkDefaultFont').actual('family')
-        base = 13 if ES_MAC else 10
-        self.letras = {
-            'normal': tkfont.Font(family=familia, size=base),
-            'pequena': tkfont.Font(family=familia, size=base - 2),
-            'fuerte': tkfont.Font(family=familia, size=base, weight='bold'),
-            'pestana': tkfont.Font(family=familia, size=base + 1, weight='bold'),
-            'titulo': tkfont.Font(family=familia, size=base + 9, weight='bold'),
-        }
+        # En negativo son píxeles: 13 es la letra normal de macOS, y en puntos Tk 9 la agranda.
+        base, signo = (13, -1) if ES_MAC else (10, 1)
+        self.letras = {nombre: tkfont.Font(family=familia, size=signo * (base + mas), weight=peso) for nombre, mas, peso in (
+            ('normal', 0, 'normal'), ('pequena', -2, 'normal'), ('fuerte', 0, 'bold'), ('pestana', 1, 'bold'), ('titulo', 9, 'bold'))}
 
     def _estilos(self):
         e = ttk.Style(self.raiz)
@@ -252,6 +248,10 @@ class Ventana:
             ancho = max(self.letras['fuerte'].measure(texto), self.letras['normal'].measure(largo)) + 16
             t.heading(id_, text=texto, anchor='w')
             t.column(id_, width=ancho if largo else 170, minwidth=ancho if largo else 90, stretch=not largo, anchor='w')
+        # La columna sin medida ocupa lo que dejan las demás: Tk la agranda, pero no la encoge.
+        libre = next(id_ for id_, _, largo in (('#0', *primera), *columnas) if not largo)
+        fijas = [id_ for id_, *_ in (('#0',), *columnas) if id_ != libre]
+        t.bind('<Configure>', lambda e: t.column(libre, width=max(90, e.width - 4 - sum(t.column(c, 'width') for c in fijas))))
         barra = ttk.Scrollbar(t, command=t.yview)
         t.configure(yscrollcommand=lambda a, b: barra.place_forget() if float(a) <= 0 and float(b) >= 1
                     else (barra.set(a, b), barra.place(relx=1, rely=0, relheight=1, anchor='ne')))
