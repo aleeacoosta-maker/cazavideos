@@ -1,6 +1,6 @@
-# Descargador de vídeos
+# Cazavídeos
 
-Programa para Windows que descarga vídeos en mp4, varios a la vez, desde **ok.ru, Yandex, YouTube, TikTok, Twitch y Archive.org**. Está hecho en PowerShell con Windows Forms y usa [yt-dlp](https://github.com/yt-dlp/yt-dlp) para descargar.
+**Pega el enlace y caza el vídeo.** Un descargador para Windows que guarda vídeos en mp4, varios a la vez, desde **ok.ru, Yandex, YouTube, TikTok, Twitch y Archive.org**. Está hecho en PowerShell con Windows Forms y usa [yt-dlp](https://github.com/yt-dlp/yt-dlp) para descargar.
 
 ![Página de inicio con dos descargas en marcha](capturas/v8.png)
 
