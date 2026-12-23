@@ -1,4 +1,4 @@
-﻿# Descargador de vídeos en mp4, varios a la vez, desde ok.ru, Yandex, YouTube,
+﻿# Cazavídeos: descarga vídeos en mp4, varios a la vez, desde ok.ru, Yandex, YouTube,
 # TikTok, Twitch y Archive.org.
 # El sitio se elige en las pestañas de la derecha y se puede cambiar sin perder la
 # lista; en la página de inicio se reconoce solo al pegar un enlace.
@@ -63,7 +63,7 @@ $script:descargas = New-Object 'Collections.Generic.List[object]'
 $script:lote = New-Object 'Collections.Generic.List[object]'
 $script:contador = 0
 $script:sitioActual = $null
-$script:tituloBase = 'Descargador de vídeos'
+$script:tituloBase = 'Cazavídeos'
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $script:http = New-Object Net.Http.HttpClient
@@ -1073,7 +1073,7 @@ if (Test-Path -LiteralPath $icono) { $form.Icon = New-Object Drawing.Icon $icono
 
 $script:aviso = New-Object Windows.Forms.NotifyIcon
 $script:aviso.Icon = if ($form.Icon) { $form.Icon } else { [Drawing.SystemIcons]::Information }
-$script:aviso.Text = 'Descargador de vídeos'
+$script:aviso.Text = 'Cazavídeos'
 
 # Arriba la cabecera, a la derecha las pestañas y en el hueco que queda una de las
 # dos páginas: inicio o descargas. Los paneles se crean ya con su tamaño: si no, los
@@ -1119,7 +1119,7 @@ if ($form.Icon) {
     $mini.Image = Get-ImagenIcono 32
     $mini.SizeMode = 'Zoom'
 }
-$nombreApp = Add-Etiqueta $cabecera 60 14 300 'Descargador de vídeos' 'Top, Left' (New-Object Drawing.Font('Segoe UI Semibold', 13)) $script:col.Blanco
+$nombreApp = Add-Etiqueta $cabecera 60 14 300 'Cazavídeos' 'Top, Left' (New-Object Drawing.Font('Segoe UI Semibold', 13)) $script:col.Blanco
 $nombreApp.Height = 30
 
 # Pestañas. Son botones dibujados a mano: la elegida es más larga y del color de la
@@ -1360,7 +1360,7 @@ function Show-Sitio([string]$nombre) {
     Set-Pestana $nombre
     $lblUrls.Text = "Enlaces de $nombre"
     $lblUrls.ForeColor = Get-Color $s.Tinta
-    $script:tituloBase = "Descargador de vídeos · $nombre"
+    $script:tituloBase = "Cazavídeos · $nombre"
     $form.Text = $script:tituloBase
     Set-LugarLista $huecoDescargas
     $pnlInicio.Visible = $false
@@ -1372,7 +1372,7 @@ function Show-Sitio([string]$nombre) {
 function Show-Inicio {
     # Las descargas en marcha siguen: solo cambia la página que se ve.
     Set-Pestana 'Inicio'
-    $script:tituloBase = 'Descargador de vídeos'
+    $script:tituloBase = 'Cazavídeos'
     $form.Text = $script:tituloBase
     Update-Pista
     Set-LugarLista $huecoInicio

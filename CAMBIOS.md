@@ -2,9 +2,18 @@
 
 Qué cambió en cada versión, de la más nueva a la más antigua. El código de las anteriores está en [versiones-anteriores](versiones-anteriores); para usar una, copia dentro de su carpeta los `.exe` que pide el [README](README.md).
 
-## v8 · Elegir la carpeta en el inicio
+## v9 · Nombre propio: Cazavídeos
 
 23 de diciembre de 2026 · Versión actual
+
+- El programa pasa a llamarse Cazavídeos: en la ventana, en la barra de tareas y en los avisos.
+- Por lo demás funciona igual que la versión 8.
+
+![El nombre nuevo en la ventana](capturas/v9.png)
+
+## v8 · Elegir la carpeta en el inicio
+
+23 de diciembre de 2026 · [Código de esta versión](versiones-anteriores/v8)
 
 - La carpeta donde se guardan los vídeos se ve y se cambia en el inicio.
 - Botón para abrirla.
