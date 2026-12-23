@@ -1,4 +1,5 @@
-﻿# Descargador de vídeos en mp4 desde ok.ru, Yandex y YouTube, varios a la vez.
+﻿# Descargador de vídeos en mp4, varios a la vez, desde ok.ru, Yandex, YouTube,
+# TikTok, Twitch y Archive.org.
 # El sitio se elige en las pestañas de la derecha y se puede cambiar sin perder la
 # lista; en la página de inicio se reconoce solo al pegar un enlace. Necesita en esta carpeta yt-dlp.exe y, para YouTube,
 # deno.exe (ejecuta el código JavaScript que YouTube exige) y ffmpeg.exe (une
@@ -130,6 +131,47 @@ function Get-EnlaceYouTube([string]$texto) {
     return New-Enlace "https://www.youtube.com/watch?v=$id" "youtube:$id" $null
 }
 
+function Get-EnlaceTikTok([string]$texto) {
+    # Vídeos sueltos y enlaces cortos de "compartir" (vm.tiktok.com, vt.tiktok.com, /t/).
+    $uri = ConvertTo-Uri $texto
+    if (-not $uri -or $uri.Host -notmatch '^((www|m|vm|vt)\.)?tiktok\.com$') { return $null }
+    $ruta = $uri.AbsolutePath
+    if ($ruta -match '^/(?:@([\w.-]*)/video|v|embed(?:/v2)?)/(\d+)') {
+        return New-Enlace "https://www.tiktok.com/@$($Matches[1])/video/$($Matches[2])" "tiktok:$($Matches[2])" $null
+    }
+    if ($ruta -match '^/t/(\w+)/?$' -or ($uri.Host -match '^v[mt]\.' -and $ruta -match '^/(\w+)/?$')) {
+        return New-Enlace "https://$($uri.Host)$ruta" "tiktok:$($Matches[1])" $null
+    }
+    return $null
+}
+
+function Get-EnlaceTwitch([string]$texto) {
+    # Clips y directos ya guardados. Un canal en directo no: su descarga no acabaría nunca.
+    $uri = ConvertTo-Uri $texto
+    if (-not $uri -or $uri.Host -notmatch '^((www|m|go|clips)\.)?twitch\.tv$') { return $null }
+    $ruta = $uri.AbsolutePath
+    $clip = $null
+    if ($uri.Host -eq 'clips.twitch.tv') {
+        if ($ruta -eq '/embed' -and $uri.Query -match '[?&]clip=([\w-]+)') { $clip = $Matches[1] }
+        elseif ($ruta -match '^/([\w-]+)/?$' -and $Matches[1] -ne 'embed') { $clip = $Matches[1] }
+    }
+    elseif ($ruta -match '^/[^/]+/clip/([\w-]+)') { $clip = $Matches[1] }
+    if ($clip) { return New-Enlace "https://clips.twitch.tv/$clip" "twitch:$clip" $null }
+    if ($ruta -match '^/(?:videos|[^/]+/(?:v|video))/(\d+)') {
+        return New-Enlace "https://www.twitch.tv/videos/$($Matches[1])" "twitch:v$($Matches[1])" $null
+    }
+    return $null
+}
+
+function Get-EnlaceArchive([string]$texto) {
+    # La página de una obra (/details/obra) o uno de sus archivos (/details/obra/archivo).
+    $uri = ConvertTo-Uri $texto
+    if (-not $uri -or $uri.Host -notmatch '^(www\.)?archive\.org$') { return $null }
+    if ($uri.AbsolutePath -notmatch '^/(?:details|embed|download)/([^/]+)(/.+)?$') { return $null }
+    $obra = $Matches[1] + ([string]$Matches[2]).TrimEnd('/')
+    return New-Enlace "https://archive.org/details/$obra" "archive:$obra" $null
+}
+
 function Get-EnlaceWeb([string]$texto) {
     # Archivo de vídeo directo de cualquier web. Solo llega desde el buscador.
     $uri = ConvertTo-Uri $texto
@@ -139,16 +181,23 @@ function Get-EnlaceWeb([string]$texto) {
 
 # No sale entre los botones de sitio: se usa para los enlaces del buscador.
 $script:sitioWeb = [pscustomobject]@{ Nombre = 'Web'; Detalle = 'Archivos de vídeo directos'; Funcion = 'Get-EnlaceWeb'
-                                      Necesita = @('yt-dlp.exe'); Fondo = '#475569'; Letra = 'White'; Tinta = '#334155' }
+                                      Necesita = @('yt-dlp.exe'); Fondo = '#475569'; Tinta = '#334155' }
 
 $script:sitios = [ordered]@{
     'ok.ru'   = [pscustomobject]@{ Nombre = 'ok.ru'; Detalle = 'Vídeos de ok.ru'; Funcion = 'Get-EnlaceOk'
-                                   Necesita = @('yt-dlp.exe'); Fondo = '#EE8208'; Letra = 'White'; Tinta = '#C2410C' }
+                                   Necesita = @('yt-dlp.exe'); Fondo = '#EE8208'; Tinta = '#C2410C' }
     'Yandex'  = [pscustomobject]@{ Nombre = 'Yandex'; Detalle = 'Buscador de vídeos, Dzen y Disk'; Funcion = 'Get-EnlaceYandex'
-                                   Necesita = @('yt-dlp.exe'); Fondo = '#FFCC00'; Letra = 'Black'; Tinta = '#A16207' }
+                                   Necesita = @('yt-dlp.exe'); Fondo = '#FFCC00'; Tinta = '#A16207' }
     'YouTube' = [pscustomobject]@{ Nombre = 'YouTube'; Detalle = 'Vídeos, Shorts y directos'; Funcion = 'Get-EnlaceYouTube'
-                                   Necesita = @('yt-dlp.exe', 'deno.exe', 'ffmpeg.exe'); Fondo = '#CC0000'; Letra = 'White'; Tinta = '#B91C1C' }
+                                   Necesita = @('yt-dlp.exe', 'deno.exe', 'ffmpeg.exe'); Fondo = '#CC0000'; Tinta = '#B91C1C' }
+    'TikTok'  = [pscustomobject]@{ Nombre = 'TikTok'; Detalle = 'Vídeos cortos'; Funcion = 'Get-EnlaceTikTok'
+                                   Necesita = @('yt-dlp.exe'); Fondo = '#22D3EE'; Tinta = '#0E7490' }
+    'Twitch'  = [pscustomobject]@{ Nombre = 'Twitch'; Detalle = 'Clips y directos ya guardados'; Funcion = 'Get-EnlaceTwitch'
+                                   Necesita = @('yt-dlp.exe', 'ffmpeg.exe'); Fondo = '#9146FF'; Tinta = '#6D28D9' }
+    'Archive.org' = [pscustomobject]@{ Nombre = 'Archive.org'; Detalle = 'Cine antiguo y vídeos libres'; Funcion = 'Get-EnlaceArchive'
+                                       Necesita = @('yt-dlp.exe'); Fondo = '#4ADE80'; Tinta = '#15803D' }
 }
+$script:nombresSitios = (@($script:sitios.Keys | Select-Object -SkipLast 1) -join ', ') + ' y ' + @($script:sitios.Keys)[-1]
 
 # --- Calidad y argumentos de yt-dlp ---
 
@@ -157,6 +206,8 @@ $script:calidades = [ordered]@{ 'La mejor' = 0; 'Hasta 1080p' = 1080; 'Hasta 720
 function Get-Formato([string]$sitio, [int]$alto) {
     # Un archivo directo solo tiene una calidad.
     if ($sitio -eq 'Web') { return 'b' }
+    # Aquí la calidad la decide el orden de Get-ArgumentosSitio.
+    if ($sitio -in 'TikTok', 'Twitch', 'Archive.org') { return 'b[ext=mp4]/b' }
     if ($sitio -eq 'YouTube') {
         # YouTube da imagen y sonido por separado y ffmpeg los une. Se prefiere
         # H.264 + AAC (avc1 + m4a), que abre cualquier reproductor.
@@ -172,12 +223,22 @@ function Get-Formato([string]$sitio, [int]$alto) {
     return ($validos -join '/') + "/b[ext=mp4][height<=$alto]/b[ext=mp4][height<=?$alto]"
 }
 
-function Get-Argumentos([string]$url, [string]$carpeta, [string]$formato, [string]$nombre) {
+function Get-ArgumentosSitio([string]$sitio, [int]$alto) {
+    if ($sitio -notin 'TikTok', 'Twitch', 'Archive.org') { return @() }
+    # Primero H.264: TikTok da lo más nítido en H.265, que Windows 10 no abre sin una
+    # extensión. "res" es el lado corto, así que vale también para vídeos verticales.
+    $mas = @("-S `"vcodec:h264,res$(if ($alto) { ":$alto" })`"")
+    # Una página de Archive.org puede tener decenas de vídeos: se baja solo el primero.
+    if ($sitio -eq 'Archive.org') { $mas += '--playlist-items 1', '--print "before_dl:VARIOS|%(playlist_count)s"' }
+    return $mas
+}
+
+function Get-Argumentos([string]$url, [string]$carpeta, [string]$formato, [string]$nombre, [string[]]$mas) {
     # Una barra final escaparía la comilla de cierre ("C:\"), así que se duplica.
     $carpeta = $carpeta -replace '\\+$', '\\'
     # La calidad va en el nombre para no reanudar una descarga con otra calidad.
     # Con nombre (lo da el buscador a los archivos directos) se usa en lugar del título.
-    $plantilla = '%(title).150B [%(id)s-%(format_id)s].%(ext)s'
+    $plantilla = '%(title).150B [%(id).60B-%(format_id)s].%(ext)s'
     $limpio = (($nombre -replace '[\\/:*?"<>|%\x00-\x1f]', ' ') -replace '\s+', ' ').Trim(' .')
     if ($limpio.Length -gt 150) { $limpio = $limpio.Substring(0, 150).Trim() }
     if ($limpio) { $plantilla = "$limpio [%(id)s-%(format_id)s].%(ext)s" }
@@ -187,7 +248,7 @@ function Get-Argumentos([string]$url, [string]$carpeta, [string]$formato, [strin
     return @(
         '--ignore-config', '--no-playlist', '--newline', '--progress',
         '--windows-filenames', '--encoding utf-8'
-    ) + $extra + @(
+    ) + $extra + @($mas | Where-Object { $_ }) + @(
         "-f `"$formato`"",
         "-P `"$carpeta`"",
         "-o `"$plantilla`"",
@@ -300,7 +361,7 @@ function Add-DesdeInicio([string]$texto) {
         return
     }
     $lblPista.ForeColor = Get-Color '#B91C1C'
-    $lblPista.Text = if ($texto.Trim()) { 'Eso no es un enlace de ok.ru, Yandex ni YouTube.' } else { 'No hay ningún enlace copiado. Cópialo en el navegador y vuelve a pulsar.' }
+    $lblPista.Text = if ($texto.Trim()) { 'Eso no es un enlace a un vídeo de los sitios de la derecha.' } else { 'No hay ningún enlace copiado. Cópialo en el navegador y vuelve a pulsar.' }
 }
 
 function Update-Ultimos {
@@ -347,7 +408,7 @@ function Add-Descarga($sitio, $e, [string]$carpeta, [int]$alto, [string]$nombre)
     $i = $grid.Rows.Add([object[]]@($script:contador, $sitio.Nombre, $e.Url, '', 0.0, '', '', ''))
     $d = [pscustomobject]@{
         Numero = $script:contador; Sitio = $sitio.Nombre; Url = $e.Url; Id = $e.Id; Clave = $clave; Carpeta = $carpeta
-        Formato = Get-Formato $sitio.Nombre $alto; Nombre = $nombre
+        Formato = Get-Formato $sitio.Nombre $alto; Mas = @(Get-ArgumentosSitio $sitio.Nombre $alto); Nombre = $nombre
         Estado = ''; Fila = $grid.Rows[$i]; Proc = $null; Lectores = $null; Tareas = $null
         Archivo = $null; Cancelado = $false; Busqueda = $null; Destino = $null
     }
@@ -379,7 +440,7 @@ function Add-Enlaces {
     foreach ($x in $noValidos) {
         $otro = $script:sitios.Values | Where-Object { $_ -ne $sitio -and (& $_.Funcion $x) } | Select-Object -First 1
         if ($otro) { Write-Registro "Es de $($otro.Nombre), no de $($sitio.Nombre): elige su pestaña a la derecha. $x" }
-        else { Write-Registro "No es un enlace de $($sitio.Nombre): $x" }
+        else { Write-Registro "No es un enlace a un vídeo de $($sitio.Nombre): $x" }
     }
 }
 
@@ -454,7 +515,7 @@ function Start-YtDlp($d, [string]$url) {
     $d.Cancelado = $false
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = $script:ytDlp
-    $info.Arguments = Get-Argumentos $url $d.Carpeta $d.Formato $d.Nombre
+    $info.Arguments = Get-Argumentos $url $d.Carpeta $d.Formato $d.Nombre $d.Mas
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true
@@ -582,6 +643,9 @@ function Read-Linea($d, [string]$linea) {
     }
     elseif ($linea.StartsWith('PROG|')) { }
     elseif ($linea.StartsWith('TITULO|')) { $d.Fila.Cells['Video'].Value = $(if ($d.Nombre) { $d.Nombre } else { $linea.Substring(7) }) }
+    elseif ($linea.StartsWith('VARIOS|')) {
+        if ($linea -match '^VARIOS\|(\d+)$' -and [int]$Matches[1] -gt 1) { Write-Registro "[$($d.Numero)] Esa página tiene $($Matches[1]) vídeos y se baja el primero. Para otro, ábrelo en la página y copia su enlace." }
+    }
     elseif ($linea.StartsWith('ARCHIVO|')) { $d.Archivo = $linea.Substring(8) }
     elseif ($linea.Trim() -ne '') { Write-Registro "[$($d.Numero)] $linea" }
 }
@@ -879,9 +943,9 @@ function Show-Pestana($p, $g) {
     $ultimo = if ($script:sitioActual) { $script:sitioActual.Nombre } else { $script:ajustes.Sitio }
     $detalle = if ($script:pestana -eq 'Inicio' -and $s.Nombre -eq $ultimo) { 'Usado la última vez' } else { $s.Detalle }
     $colorDetalle = if ($activa) { $script:col.Suave } else { Get-Color '#CBD5E1' }
-    $zona = New-Object Drawing.Rectangle(18, 12, ($w - 20), 28)
+    $zona = New-Object Drawing.Rectangle(18, 7, ($w - 20), 26)
     [Windows.Forms.TextRenderer]::DrawText($g, $s.Nombre, $script:letraPestana, $zona, $colorNombre, [Windows.Forms.TextFormatFlags]'Left, VerticalCenter, NoPadding')
-    $zona = New-Object Drawing.Rectangle(18, 42, ($w - 24), ($h - 46))
+    $zona = New-Object Drawing.Rectangle(18, 34, ($w - 24), ($h - 36))
     [Windows.Forms.TextRenderer]::DrawText($g, $detalle, $script:letraPequena, $zona, $colorDetalle, [Windows.Forms.TextFormatFlags]'Left, Top, WordBreak, NoPadding')
 }
 
@@ -893,12 +957,12 @@ function Set-Pestana([string]$nombre) {
     }
 }
 
-[void](Add-Etiqueta $lateral 8 70 150 'Elige el sitio' 'Top, Left' $script:letraPequena (Get-Color '#94A3B8'))
+[void](Add-Etiqueta $lateral 8 56 150 'Elige el sitio' 'Top, Left' $script:letraPequena (Get-Color '#94A3B8'))
 $pestanas = @()
-$y = 94
+$y = 80
 foreach ($nombre in @('Inicio') + @($script:sitios.Keys)) {
-    if ($nombre -eq 'Inicio') { $p = Add-Control $lateral 'Button' 0 12 142 44 $nombre 'Top, Left' }
-    else { $p = Add-Control $lateral 'Button' 0 $y 142 88 $nombre 'Top, Left'; $y += 96 }
+    if ($nombre -eq 'Inicio') { $p = Add-Control $lateral 'Button' 0 10 142 40 $nombre 'Top, Left' }
+    else { $p = Add-Control $lateral 'Button' 0 $y 142 70 $nombre 'Top, Left'; $y += 78 }
     Set-Boton $p $script:col.Cabecera $script:col.Blanco $script:col.Cabecera $false
     $p.Tag = $nombre
     $p.Add_Paint({ param($origen, $e) Show-Pestana $origen $e.Graphics })
@@ -1015,7 +1079,7 @@ $btnReintentar = Add-Boton $pnlDescargas 360 230 180 'Reintentar selección' 'To
 $btnQuitar = Add-Boton $pnlDescargas 732 230 160 'Quitar terminadas' 'Top, Right' $false
 
 $grid = New-Lista
-Add-Columnas $grid @(@('Numero', '#', 44), @('Sitio', 'Sitio', 80), @('Video', 'Vídeo', 0), @('Estado', 'Estado', 125), @('Progreso', 'Progreso', 150),
+Add-Columnas $grid @(@('Numero', '#', 44), @('Sitio', 'Sitio', 98), @('Video', 'Vídeo', 0), @('Estado', 'Estado', 125), @('Progreso', 'Progreso', 150),
                       @('Tamano', 'Tamaño', 95), @('Velocidad', 'Velocidad', 100), @('Queda', 'Queda', 70))
 $marcoGrid = Add-Marco $pnlDescargas 20 280 872 224 'Top, Bottom, Left, Right' $grid 0
 
@@ -1063,7 +1127,7 @@ function Show-Inicio {
     $script:tituloBase = 'Descargador de vídeos'
     $form.Text = $script:tituloBase
     $lblPista.ForeColor = $script:col.Suave
-    $lblPista.Text = 'También vale Ctrl+V. Sirven enlaces de ok.ru, Yandex y YouTube.'
+    $lblPista.Text = "También vale Ctrl+V. Sirven enlaces de $script:nombresSitios."
     Update-Ultimos
     $pnlDescargas.Visible = $false
     $pnlInicio.Visible = $true

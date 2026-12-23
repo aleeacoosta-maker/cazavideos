@@ -2,9 +2,18 @@
 
 Qué cambió en cada versión, de la más nueva a la más antigua. El código de las anteriores está en [versiones-anteriores](versiones-anteriores); para usar una, copia dentro de su carpeta los `.exe` que pide el [README](README.md).
 
-## v4 · Pestañas a la derecha y página de inicio
+## v5 · TikTok, Twitch y Archive.org
 
 23 de diciembre de 2026 · Versión actual
+
+- Tres sitios nuevos, cada uno con su pestaña.
+- En TikTok elige el formato que Windows 10 abre sin instalar nada.
+
+![De tres sitios a seis](capturas/v5.png)
+
+## v4 · Pestañas a la derecha y página de inicio
+
+23 de diciembre de 2026 · [Código de esta versión](versiones-anteriores/v4)
 
 - El sitio se elige en unas pestañas a la derecha, siempre a la vista.
 - Página de inicio que reconoce de qué sitio es un enlace.
