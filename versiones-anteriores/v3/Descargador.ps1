@@ -1,0 +1,1047 @@
+﻿# Descargador de vídeos en mp4 desde ok.ru, Yandex y YouTube, varios a la vez.
+# Al abrirlo pregunta de qué sitio descargar, y luego se puede cambiar de sitio
+# sin perder la lista. Necesita en esta carpeta yt-dlp.exe y, para YouTube,
+# deno.exe (ejecuta el código JavaScript que YouTube exige) y ffmpeg.exe (une
+# imagen y sonido, y arregla los vídeos que llegan en trozos).
+#
+# Cómo funciona: cada enlace es una "descarga" de $script:descargas. Un
+# temporizador lee lo que escribe cada yt-dlp, actualiza su fila y, cuando queda
+# un hueco libre, arranca la siguiente de la cola. Los enlaces del buscador de
+# Yandex pasan antes por "Buscando": su página dice en qué web está el vídeo.
+# Las descargas añadidas mientras hay otras en marcha forman un "lote": su
+# progreso sale en la barra de tareas y, al acabar, Windows muestra un aviso.
+# El Buscador de vídeos (buscador_videos.py) deja enlaces en la carpeta
+# "entrantes": el temporizador los recoge y los añade a la lista, de cualquier
+# sitio, incluidos archivos de vídeo directos (.mp4...) de otras webs.
+
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing, System.Net.Http
+
+# Progreso en el botón de la barra de tareas (interfaz ITaskbarList3 de Windows).
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+[ComImport, Guid("ea1afb91-9e28-4b86-90e9-9e9f8a5eefaf"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ITaskbarList3 {
+    void HrInit(); void AddTab(IntPtr h); void DeleteTab(IntPtr h); void ActivateTab(IntPtr h); void SetActiveAlt(IntPtr h);
+    void MarkFullscreenWindow(IntPtr h, [MarshalAs(UnmanagedType.Bool)] bool pantallaCompleta);
+    void SetProgressValue(IntPtr h, ulong hecho, ulong total);
+    void SetProgressState(IntPtr h, int estado);
+}
+[ComImport, Guid("56FDF344-FD6D-11d0-958A-006097C9A090"), ClassInterface(ClassInterfaceType.None)]
+class TaskbarList { }
+public static class BarraDeTareas {
+    [StructLayout(LayoutKind.Sequential)]
+    struct FLASHWINFO { public uint cbSize; public IntPtr hwnd; public uint dwFlags; public uint uCount; public uint dwTimeout; }
+    [DllImport("user32.dll")] static extern bool FlashWindowEx(ref FLASHWINFO info);
+    // Hace parpadear el botón hasta que se vuelve a la ventana (FLASHW_TRAY | FLASHW_TIMERNOFG).
+    public static void Parpadear(IntPtr ventana) {
+        var f = new FLASHWINFO(); f.cbSize = (uint)Marshal.SizeOf(f); f.hwnd = ventana; f.dwFlags = 2 | 12; f.uCount = uint.MaxValue;
+        try { FlashWindowEx(ref f); } catch { }
+    }
+    static ITaskbarList3 lista;
+    static ITaskbarList3 Lista { get { if (lista == null) { lista = (ITaskbarList3)new TaskbarList(); lista.HrInit(); } return lista; } }
+    public static void Progreso(IntPtr ventana, double porcentaje) {
+        try { Lista.SetProgressState(ventana, 2); Lista.SetProgressValue(ventana, (ulong)Math.Round(porcentaje * 10), 1000); } catch { }
+    }
+    public static void Quitar(IntPtr ventana) { try { Lista.SetProgressState(ventana, 0); } catch { } }
+}
+'@
+
+$script:carpetaApp = $PSScriptRoot
+$script:ytDlp = Join-Path $script:carpetaApp 'yt-dlp.exe'
+$script:deno = Join-Path $script:carpetaApp 'deno.exe'
+$script:ffmpeg = Join-Path $script:carpetaApp 'ffmpeg.exe'
+$script:rutaAjustes = Join-Path $script:carpetaApp 'ajustes.json'
+$script:carpetaEntrada = Join-Path $script:carpetaApp 'entrantes'
+$script:ultimaEntrada = [DateTime]::MinValue
+# El buscador mira esta marca para saber si la ventana ya está abierta.
+$script:instancia = New-Object Threading.Mutex($false, 'Local\DescargadorDeVideos')
+$script:descargas = New-Object 'Collections.Generic.List[object]'
+$script:lote = New-Object 'Collections.Generic.List[object]'
+$script:contador = 0
+$script:sitioActual = $null
+$script:tituloBase = 'Descargador de vídeos'
+
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$script:http = New-Object Net.Http.HttpClient
+$script:http.Timeout = [TimeSpan]::FromSeconds(25)
+[void]$script:http.DefaultRequestHeaders.TryAddWithoutValidation('User-Agent', 'Mozilla/5.0 (Windows NT 10.0) WindowsPowerShell/5.1')
+
+# --- Enlaces de cada sitio ---
+# Cada función devuelve @{ Url; Id; Clave }, o $null si el enlace no es de ese
+# sitio. Clave identifica el vídeo, para no bajarlo dos veces a la vez. Id solo
+# lo llevan los enlaces del buscador de Yandex, que hay que resolver antes.
+
+function ConvertTo-Uri([string]$texto) {
+    $texto = $texto.Trim()
+    if ($texto -eq '' -or $texto -match '[\s"]') { return $null }
+    if ($texto -notmatch '^[a-zA-Z][a-zA-Z0-9+.-]*://') { $texto = "https://$texto" }
+    $uri = $null
+    if (-not [Uri]::TryCreate($texto, [UriKind]::Absolute, [ref]$uri)) { return $null }
+    if ($uri.Scheme -notin 'http', 'https') { return $null }
+    return $uri
+}
+
+function New-Enlace([string]$url, [string]$clave, [string]$id) {
+    return [pscustomobject]@{ Url = $url; Id = $id; Clave = $clave }
+}
+
+function Get-EnlaceOk([string]$texto) {
+    $uri = ConvertTo-Uri $texto
+    if (-not $uri -or $uri.Host -notmatch '^((www|m|mobile)\.)?(ok|odnoklassniki)\.ru$') { return $null }
+    $clave = ($uri.AbsoluteUri -split '\?')[0]
+    if ($uri.AbsolutePath -match '/(?:video(?:embed)?|live)/([\d-]+)') { $clave = $Matches[1] }
+    return New-Enlace $uri.AbsoluteUri "ok:$clave" $null
+}
+
+function Get-EnlaceYandex([string]$texto) {
+    $uri = ConvertTo-Uri $texto
+    if (-not $uri) { return $null }
+    $sitio = $uri.Host -replace '^(www|m)\.', ''
+    $paises = '(ru|com|by|kz|uz|com\.tr)'
+    if ($sitio -match "^(yandex\.$paises|ya\.ru)$" -and $uri.AbsolutePath -like '/video/*') {
+        if ($uri.PathAndQuery -match '/preview/(\d+)' -or $uri.PathAndQuery -match '[?&]filmId=(\d+)') {
+            $id = $Matches[1]
+            return New-Enlace "https://yandex.ru/video/preview/$id" "yandex:$id" $id
+        }
+        return $null
+    }
+    $esDzen = $sitio -in 'dzen.ru', 'zen.yandex.ru'
+    $esDisk = $sitio -match "^(yadi\.sk|disk\.yandex\.$paises)$" -and $uri.AbsolutePath -match '^/(i/|d/|public)'
+    if (-not ($esDzen -or $esDisk)) { return $null }
+    # Lo que va tras "?" no cambia el vídeo, salvo en /public?hash=... de Disk.
+    $clave = $uri.AbsoluteUri
+    if ($clave -notmatch '[?&]hash=') { $clave = ($clave -split '\?')[0] }
+    return New-Enlace $uri.AbsoluteUri "yandex:$clave" $null
+}
+
+function Get-EnlaceYouTube([string]$texto) {
+    # Acepta watch?v=, youtu.be, /shorts/, /live/ y /embed/, sin listas de reproducción.
+    $uri = ConvertTo-Uri $texto
+    if (-not $uri) { return $null }
+    $sitio = $uri.Host -replace '^(www|m|music)\.', ''
+    $id = $null
+    if ($sitio -eq 'youtu.be') { $id = $uri.AbsolutePath.Trim('/') }
+    elseif ($sitio -in 'youtube.com', 'youtube-nocookie.com') {
+        if ($uri.AbsolutePath -eq '/watch' -and $uri.Query -match '[?&]v=([^&#]+)') { $id = $Matches[1] }
+        elseif ($uri.AbsolutePath -match '^/(shorts|live|embed|v)/([^/?#]+)') { $id = $Matches[2] }
+    }
+    if ($id -notmatch '^[A-Za-z0-9_-]{11}$') { return $null }
+    return New-Enlace "https://www.youtube.com/watch?v=$id" "youtube:$id" $null
+}
+
+function Get-EnlaceWeb([string]$texto) {
+    # Archivo de vídeo directo de cualquier web. Solo llega desde el buscador.
+    $uri = ConvertTo-Uri $texto
+    if (-not $uri -or $uri.AbsolutePath -notmatch '\.(mp4|m4v|webm|mov|mkv|avi|m3u8)$') { return $null }
+    return New-Enlace $uri.AbsoluteUri "web:$($uri.AbsoluteUri)" $null
+}
+
+# No sale entre los botones de sitio: se usa para los enlaces del buscador.
+$script:sitioWeb = [pscustomobject]@{ Nombre = 'Web'; Detalle = 'Archivos de vídeo directos'; Funcion = 'Get-EnlaceWeb'
+                                      Necesita = @('yt-dlp.exe'); Fondo = '#475569'; Letra = 'White'; Tinta = '#334155' }
+
+$script:sitios = [ordered]@{
+    'ok.ru'   = [pscustomobject]@{ Nombre = 'ok.ru'; Detalle = 'Vídeos de ok.ru'; Funcion = 'Get-EnlaceOk'
+                                   Necesita = @('yt-dlp.exe'); Fondo = '#EE8208'; Letra = 'White'; Tinta = '#C2410C' }
+    'Yandex'  = [pscustomobject]@{ Nombre = 'Yandex'; Detalle = 'Buscador de vídeos, Dzen y Disk'; Funcion = 'Get-EnlaceYandex'
+                                   Necesita = @('yt-dlp.exe'); Fondo = '#FFCC00'; Letra = 'Black'; Tinta = '#A16207' }
+    'YouTube' = [pscustomobject]@{ Nombre = 'YouTube'; Detalle = 'Vídeos, Shorts y directos'; Funcion = 'Get-EnlaceYouTube'
+                                   Necesita = @('yt-dlp.exe', 'deno.exe', 'ffmpeg.exe'); Fondo = '#CC0000'; Letra = 'White'; Tinta = '#B91C1C' }
+}
+
+# --- Calidad y argumentos de yt-dlp ---
+
+$script:calidades = [ordered]@{ 'La mejor' = 0; 'Hasta 1080p' = 1080; 'Hasta 720p' = 720; 'Hasta 480p' = 480; 'Hasta 360p' = 360 }
+
+function Get-Formato([string]$sitio, [int]$alto) {
+    # Un archivo directo solo tiene una calidad.
+    if ($sitio -eq 'Web') { return 'b' }
+    if ($sitio -eq 'YouTube') {
+        # YouTube da imagen y sonido por separado y ffmpeg los une. Se prefiere
+        # H.264 + AAC (avc1 + m4a), que abre cualquier reproductor.
+        if (-not $alto) { return 'bv*[vcodec^=avc1]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b' }
+        $h = "[height<=$alto]"
+        return "bv*[vcodec^=avc1]$h+ba[ext=m4a]/b[ext=mp4]$h/bv*$h+ba/b$h/b"
+    }
+    # ok.ru da cada calidad como un mp4 completo con nombre propio, y muchos
+    # vídeos del buscador de Yandex están en ok.ru. Las demás webs dan la altura.
+    $nombres = [ordered]@{ ultra = 2160; quad = 1440; full = 1080; hd = 720; sd = 480; low = 360; lowest = 240; mobile = 144 }
+    $validos = @($nombres.Keys | Where-Object { -not $alto -or $nombres[$_] -le $alto })
+    if (-not $alto) { return ($validos -join '/') + '/b[ext=mp4]/b' }
+    return ($validos -join '/') + "/b[ext=mp4][height<=$alto]/b[ext=mp4][height<=?$alto]"
+}
+
+function Get-Argumentos([string]$url, [string]$carpeta, [string]$formato, [string]$nombre) {
+    # Una barra final escaparía la comilla de cierre ("C:\"), así que se duplica.
+    $carpeta = $carpeta -replace '\\+$', '\\'
+    # La calidad va en el nombre para no reanudar una descarga con otra calidad.
+    # Con nombre (lo da el buscador a los archivos directos) se usa en lugar del título.
+    $plantilla = '%(title).150B [%(id)s-%(format_id)s].%(ext)s'
+    $limpio = (($nombre -replace '[\\/:*?"<>|%\x00-\x1f]', ' ') -replace '\s+', ' ').Trim(' .')
+    if ($limpio.Length -gt 150) { $limpio = $limpio.Substring(0, 150).Trim() }
+    if ($limpio) { $plantilla = "$limpio [%(id)s-%(format_id)s].%(ext)s" }
+    $extra = @()
+    if (Test-Path -LiteralPath $script:ffmpeg) { $extra += "--ffmpeg-location `"$script:ffmpeg`"", '--merge-output-format mp4' }
+    if (Test-Path -LiteralPath $script:deno) { $extra += "--js-runtimes `"deno:$script:deno`"" }
+    return @(
+        '--ignore-config', '--no-playlist', '--newline', '--progress',
+        '--windows-filenames', '--encoding utf-8'
+    ) + $extra + @(
+        "-f `"$formato`"",
+        "-P `"$carpeta`"",
+        "-o `"$plantilla`"",
+        '--progress-template "download:PROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(info.vcodec)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s"',
+        '--print "before_dl:TITULO|%(title)s"',
+        '--print "after_move:ARCHIVO|%(filepath)s"',
+        "-- `"$url`""
+    ) -join ' '
+}
+
+# --- Ajustes que se recuerdan entre usos ---
+
+function Read-Ajustes {
+    $a = @{ Carpeta = [Environment]::GetFolderPath('MyVideos'); Calidad = 'La mejor'; ALaVez = 2; Sitio = ''; Ancho = 0; Alto = 0; Maximizada = $false }
+    if (-not (Test-Path -LiteralPath $script:rutaAjustes)) { return $a }
+    try {
+        $j = Get-Content -LiteralPath $script:rutaAjustes -Raw -Encoding UTF8 | ConvertFrom-Json
+        # Cada valor se comprueba: un archivo tocado a mano no debe romper el programa.
+        if ($j.Carpeta -and (Test-Path -LiteralPath ([string]$j.Carpeta) -PathType Container)) { $a.Carpeta = [string]$j.Carpeta }
+        if ($script:calidades.Contains([string]$j.Calidad)) { $a.Calidad = [string]$j.Calidad }
+        if ([int]$j.ALaVez -ge 1 -and [int]$j.ALaVez -le 4) { $a.ALaVez = [int]$j.ALaVez }
+        if ($script:sitios.Contains([string]$j.Sitio)) { $a.Sitio = [string]$j.Sitio }
+        if ([int]$j.Ancho -ge 860 -and [int]$j.Alto -ge 640) { $a.Ancho = [int]$j.Ancho; $a.Alto = [int]$j.Alto }
+        $a.Maximizada = [bool]$j.Maximizada
+    }
+    catch { }
+    return $a
+}
+
+function Save-Ajustes {
+    $marco = if ($form.WindowState -eq 'Normal') { $form.Bounds } else { $form.RestoreBounds }
+    $sitio = if ($script:sitioActual) { $script:sitioActual.Nombre } else { $script:ajustes.Sitio }
+    $a = [ordered]@{
+        Carpeta = $txtCarpeta.Text; Calidad = [string]$cmbCalidad.SelectedItem; ALaVez = [int]$numMax.Value; Sitio = $sitio
+        Ancho = $marco.Width; Alto = $marco.Height; Maximizada = ($form.WindowState -eq 'Maximized')
+    }
+    try { [IO.File]::WriteAllText($script:rutaAjustes, ($a | ConvertTo-Json), (New-Object Text.UTF8Encoding $false)) } catch { }
+}
+
+# --- Estado de la lista ---
+
+function Get-PorEstado([string[]]$estados) {
+    return $script:descargas | Where-Object { $_.Estado -in $estados }
+}
+
+function Get-Seleccion {
+    return @($grid.SelectedRows | ForEach-Object { $_.Tag } | Where-Object { $_ } | Sort-Object Numero)
+}
+
+function Write-Registro([string]$linea) {
+    $txtLog.AppendText($linea + [Environment]::NewLine)
+}
+
+function Set-Estado($d, [string]$estado) {
+    $d.Estado = $estado
+    $d.Fila.Cells['Estado'].Value = $estado
+    $d.Fila.Cells['Velocidad'].Value = ''
+    $d.Fila.Cells['Queda'].Value = ''
+    $color = switch ($estado) {
+        'Listo' { '#15803D' }
+        'Error' { '#B91C1C' }
+        'Cancelado' { '#6B7280' }
+        'En cola' { '#6B7280' }
+        default { '#1D4ED8' }
+    }
+    $d.Fila.Cells['Estado'].Style.ForeColor = Get-Color $color
+    $d.Fila.Cells['Estado'].Style.SelectionForeColor = Get-Color $color
+    Update-Resumen
+}
+
+function Update-Resumen {
+    $n = @{}
+    foreach ($d in $script:descargas) { $n[$d.Estado] = 1 + [int]$n[$d.Estado] }
+    $partes = @()
+    if ($n['Buscando']) { $partes += "$($n['Buscando']) buscando" }
+    if ($n['Descargando']) { $partes += "$($n['Descargando']) descargando" }
+    if ($n['En cola']) { $partes += "$($n['En cola']) en cola" }
+    if ($n['Listo']) { $partes += "$($n['Listo']) terminadas" }
+    if ($n['Error']) { $partes += "$($n['Error']) con error" }
+    if ($n['Cancelado']) { $partes += "$($n['Cancelado']) canceladas" }
+    $lblEstado.Text = if ($partes) { $partes -join '  ·  ' } else { 'Pega los enlaces y pulsa Descargar.' }
+}
+
+# --- Acciones ---
+
+function Add-TextoEnlaces([string]$texto) {
+    # Para el botón Pegar y para los enlaces arrastrados a la ventana.
+    $texto = $texto.Trim()
+    if (-not $texto) { return }
+    if ($txtUrls.Text.Trim()) { $txtUrls.AppendText([Environment]::NewLine + $texto) } else { $txtUrls.Text = $texto }
+    $txtUrls.SelectionStart = $txtUrls.TextLength
+    [void]$txtUrls.Focus()
+}
+
+function Test-Necesita($sitio) {
+    $faltan = @($sitio.Necesita | Where-Object { -not (Test-Path -LiteralPath (Join-Path $script:carpetaApp $_)) })
+    if (-not $faltan) { return $true }
+    [void][Windows.Forms.MessageBox]::Show("Para $($sitio.Nombre) falta $($faltan -join ', '). Tiene que estar en:`n$script:carpetaApp", 'Faltan archivos', 'OK', 'Warning')
+    return $false
+}
+
+function Test-Carpeta([string]$carpeta) {
+    if (Test-Path -LiteralPath $carpeta -PathType Container) { return $true }
+    [void][Windows.Forms.MessageBox]::Show('La carpeta de destino no existe. Elige otra.', 'Carpeta no válida', 'OK', 'Warning')
+    return $false
+}
+
+function Add-Descarga($sitio, $e, [string]$carpeta, [int]$alto, [string]$nombre) {
+    # Pone un enlace en la cola. Devuelve $false si ya estaba.
+    $clave = "$($e.Clave)|$($carpeta.ToLowerInvariant())"
+    if (Get-PorEstado 'En cola', 'Buscando', 'Descargando' | Where-Object { $_.Clave -eq $clave }) {
+        Write-Registro "Ya está en la lista: $($e.Url)"
+        return $false
+    }
+    $script:contador++
+    $i = $grid.Rows.Add([object[]]@($script:contador, $sitio.Nombre, $e.Url, '', 0.0, '', '', ''))
+    $d = [pscustomobject]@{
+        Numero = $script:contador; Sitio = $sitio.Nombre; Url = $e.Url; Id = $e.Id; Clave = $clave; Carpeta = $carpeta
+        Formato = Get-Formato $sitio.Nombre $alto; Nombre = $nombre
+        Estado = ''; Fila = $grid.Rows[$i]; Proc = $null; Lectores = $null; Tareas = $null
+        Archivo = $null; Cancelado = $false; Busqueda = $null; Destino = $null
+    }
+    $d.Fila.Tag = $d
+    $d.Fila.Cells['Sitio'].Style.ForeColor = Get-Color $sitio.Tinta
+    $d.Fila.Cells['Sitio'].Style.SelectionForeColor = Get-Color $sitio.Tinta
+    $script:descargas.Add($d)
+    $script:lote.Add($d)
+    Set-Estado $d 'En cola'
+    return $true
+}
+
+function Add-Enlaces {
+    $sitio = $script:sitioActual
+    if (-not (Test-Necesita $sitio)) { return }
+    $carpeta = $txtCarpeta.Text
+    if (-not (Test-Carpeta $carpeta)) { return }
+    $alto = $script:calidades[[string]$cmbCalidad.SelectedItem]
+
+    $noValidos = @()
+    foreach ($texto in ($txtUrls.Text -split '\s+')) {
+        if ($texto -eq '') { continue }
+        $e = & $sitio.Funcion $texto
+        if (-not $e) { $noValidos += $texto; continue }
+        [void](Add-Descarga $sitio $e $carpeta $alto '')
+    }
+    # Los enlaces no válidos se quedan arriba para poder corregirlos.
+    $txtUrls.Text = $noValidos -join [Environment]::NewLine
+    foreach ($x in $noValidos) {
+        $otro = $script:sitios.Values | Where-Object { $_ -ne $sitio -and (& $_.Funcion $x) } | Select-Object -First 1
+        if ($otro) { Write-Registro "Es de $($otro.Nombre), no de $($sitio.Nombre): cambia de sitio arriba. $x" }
+        else { Write-Registro "No es un enlace de $($sitio.Nombre): $x" }
+    }
+}
+
+function Add-EnlacesExternos([string[]]$lineas) {
+    # Llegan del Buscador de vídeos, una por línea: "enlace<TAB>nombre", de cualquier sitio.
+    $llegados = @()
+    foreach ($linea in $lineas) {
+        $partes = $linea -split "`t", 2
+        $texto = $partes[0].Trim()
+        if (-not $texto) { continue }
+        $sitio = $null
+        $e = $null
+        foreach ($s in @($script:sitios.Values) + $script:sitioWeb) {
+            $e = & $s.Funcion $texto
+            if ($e) { $sitio = $s; break }
+        }
+        if (-not $sitio) { Write-Registro "Del buscador, pero no sé descargarlo: $texto"; continue }
+        # El nombre del buscador solo se usa en los archivos directos; los demás traen su título.
+        $nombre = if ($sitio -eq $script:sitioWeb -and $partes.Count -gt 1) { $partes[1].Trim() } else { '' }
+        $llegados += [pscustomobject]@{ Sitio = $sitio; Enlace = $e; Nombre = $nombre }
+    }
+    if (-not $llegados) { return }
+    if (-not $script:sitioActual) {
+        # Aún en la pantalla de inicio: se abre el sitio del primer enlace.
+        $primero = $llegados | Where-Object { $script:sitios.Contains($_.Sitio.Nombre) } | Select-Object -First 1
+        $nombreSitio = if ($primero) { $primero.Sitio.Nombre } elseif ($script:ajustes.Sitio) { $script:ajustes.Sitio } else { @($script:sitios.Keys)[0] }
+        Show-Sitio $nombreSitio
+    }
+    $carpeta = $txtCarpeta.Text
+    if (-not (Test-Carpeta $carpeta)) { return }
+    $alto = $script:calidades[[string]$cmbCalidad.SelectedItem]
+    $preparados = @{}
+    $n = 0
+    foreach ($x in $llegados) {
+        $s = $x.Sitio.Nombre
+        if (-not $preparados.ContainsKey($s)) { $preparados[$s] = Test-Necesita $x.Sitio }
+        if (-not $preparados[$s]) { continue }
+        if (Add-Descarga $x.Sitio $x.Enlace $carpeta $alto $x.Nombre) { $n++ }
+    }
+    Write-Registro $(if ($n -eq 1) { 'Llegó 1 enlace del Buscador de vídeos.' } else { "Llegaron $n enlaces del Buscador de vídeos." })
+    if ($form.WindowState -eq 'Minimized') { $form.WindowState = 'Normal' }
+    $form.Activate()
+}
+
+function Receive-Entrantes {
+    # El buscador escribe cada envío como un .txt nuevo (lo crea con otro nombre y
+    # luego lo renombra, así nunca se lee a medias). Se mira cada medio segundo.
+    if (([DateTime]::Now - $script:ultimaEntrada).TotalMilliseconds -lt 500) { return }
+    $script:ultimaEntrada = [DateTime]::Now
+    if (-not (Test-Path -LiteralPath $script:carpetaEntrada -PathType Container)) { return }
+    $lineas = @()
+    foreach ($f in @(Get-ChildItem -LiteralPath $script:carpetaEntrada -Filter '*.txt' -File | Sort-Object Name)) {
+        try {
+            $lineas += [IO.File]::ReadAllLines($f.FullName, [Text.Encoding]::UTF8)
+            Remove-Item -LiteralPath $f.FullName -Force
+        }
+        catch { }
+    }
+    if ($lineas) { Add-EnlacesExternos $lineas }
+}
+
+function Start-Descarga($d) {
+    if (-not $d.Id) { Start-YtDlp $d $d.Url; return }
+    # El buscador de Yandex solo enlaza vídeos de otras webs: su página dice en cuál está.
+    $d.Busqueda = $script:http.GetAsync($d.Url)
+    Set-Estado $d 'Buscando'
+}
+
+function Start-YtDlp($d, [string]$url) {
+    $d.Destino = $url
+    $d.Archivo = $null
+    $d.Cancelado = $false
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = $script:ytDlp
+    $info.Arguments = Get-Argumentos $url $d.Carpeta $d.Formato $d.Nombre
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $info.StandardErrorEncoding = [Text.Encoding]::UTF8
+    try {
+        $d.Proc = [Diagnostics.Process]::Start($info)
+    }
+    catch {
+        Set-Estado $d 'Error'
+        Write-Registro "[$($d.Numero)] No se pudo abrir yt-dlp.exe: $($_.Exception.Message)"
+        return
+    }
+    $d.Lectores = @{ out = $d.Proc.StandardOutput; err = $d.Proc.StandardError }
+    $d.Tareas = @{ out = $d.Lectores.out.ReadLineAsync(); err = $d.Lectores.err.ReadLineAsync() }
+    Set-Estado $d 'Descargando'
+}
+
+function Stop-Descarga($d) {
+    if ($d.Estado -in 'En cola', 'Buscando') { $d.Busqueda = $null; Set-Estado $d 'Cancelado' }
+    elseif ($d.Proc -and -not $d.Proc.HasExited) {
+        $d.Cancelado = $true
+        # yt-dlp.exe abre un proceso hijo, por eso se cierra el árbol entero.
+        & "$env:SystemRoot\System32\taskkill.exe" /PID $d.Proc.Id /T /F | Out-Null
+    }
+}
+
+function Restart-Seleccionadas {
+    foreach ($d in Get-Seleccion) {
+        if ($d.Estado -notin 'Error', 'Cancelado') { continue }
+        if (Get-PorEstado 'En cola', 'Buscando', 'Descargando' | Where-Object { $_.Clave -eq $d.Clave }) { continue }
+        if (-not $script:lote.Contains($d)) { $script:lote.Add($d) }
+        Set-Estado $d 'En cola'
+    }
+}
+
+function Remove-Descargas($lista) {
+    foreach ($d in @($lista | Where-Object { $_.Estado -in 'Listo', 'Error', 'Cancelado' })) {
+        $grid.Rows.Remove($d.Fila)
+        [void]$script:descargas.Remove($d)
+    }
+    Update-Resumen
+}
+
+function Open-Archivo($d) {
+    if ($d -and $d.Estado -eq 'Listo' -and $d.Archivo -and (Test-Path -LiteralPath $d.Archivo)) { Start-Process -FilePath $d.Archivo }
+}
+
+function Show-EnCarpeta($d) {
+    if ($d -and $d.Archivo -and (Test-Path -LiteralPath $d.Archivo)) {
+        Start-Process -FilePath "$env:SystemRoot\explorer.exe" -ArgumentList "/select,`"$($d.Archivo)`""
+    }
+}
+
+# --- Seguimiento ---
+
+function Test-EsTs([string]$ruta) {
+    # Sin ffmpeg, los vídeos en trozos (HLS) quedan como MPEG-TS, que empieza por 0x47.
+    $f = [IO.File]::OpenRead($ruta)
+    try { return $f.ReadByte() -eq 0x47 } finally { $f.Dispose() }
+}
+
+function Get-Destino([string]$pagina, [string]$id) {
+    # La página trae también vídeos relacionados: vale el reproductor que sigue a nuestro id.
+    foreach ($m in [regex]::Matches($pagina, '"player":\{"embedUrl":"[^"]*","playerId":"[^"]*","videoUrl":"([^"]*)"')) {
+        $previo = [regex]::Match($pagina.Substring(0, $m.Index), '"videoId":"(\d+)', 'RightToLeft')
+        if ($previo.Groups[1].Value -ne $id) { continue }
+        $url = ('{"u":"' + $m.Groups[1].Value + '"}' | ConvertFrom-Json).u
+        if ($url -match '^https?://[^\s"]+$') { return $url }
+    }
+    return $null
+}
+
+function Update-Busqueda($d) {
+    $tarea = $d.Busqueda
+    if (-not $tarea.IsCompleted) { return }
+    $d.Busqueda = $null
+    $destino = $null
+    $motivo = 'No se pudo abrir la página de Yandex.'
+    if ($tarea.Status -eq 'RanToCompletion') {
+        $r = $tarea.Result
+        if ($r.RequestMessage.RequestUri.AbsolutePath -like '*captcha*') { $motivo = 'Yandex pide un captcha. Prueba más tarde.' }
+        elseif (-not $r.IsSuccessStatusCode) { $motivo = "Yandex respondió con el código $([int]$r.StatusCode)." }
+        else {
+            $motivo = 'Yandex no indica dónde está alojado este vídeo.'
+            $destino = Get-Destino $r.Content.ReadAsStringAsync().Result $d.Id
+        }
+        $r.Dispose()
+    }
+    if (-not $destino) {
+        Set-Estado $d 'Error'
+        Write-Registro "[$($d.Numero)] $motivo"
+        return
+    }
+    # Dos resultados del buscador pueden ser el mismo vídeo.
+    $igual = Get-PorEstado 'Descargando' | Where-Object { $_.Destino -eq $destino -and $_.Carpeta -eq $d.Carpeta } | Select-Object -First 1
+    if ($igual) {
+        Set-Estado $d 'Cancelado'
+        Write-Registro "[$($d.Numero)] Es el mismo vídeo que el $($igual.Numero)."
+        return
+    }
+    Write-Registro "[$($d.Numero)] Está alojado en $destino"
+    Start-YtDlp $d $destino
+}
+
+function Read-Linea($d, [string]$linea) {
+    if ($linea -match '^PROG\|\s*([\d.]+)%\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)$') {
+        # Si imagen y sonido van aparte, primero baja la imagen y luego el sonido;
+        # al acabar el sonido, ffmpeg los une.
+        $inv = [Globalization.CultureInfo]::InvariantCulture
+        $pct = [double]::Parse($Matches[1], $inv)
+        $parte = if ($Matches[4] -eq 'none') { 'sonido' } else { 'vídeo' }
+        $d.Fila.Cells['Estado'].Value = if ($parte -eq 'sonido' -and $pct -ge 100) { 'Uniendo' } else { "Bajando $parte" }
+        $d.Fila.Cells['Progreso'].Value = $pct
+        $d.Fila.Cells['Velocidad'].Value = $Matches[2].Trim()
+        $d.Fila.Cells['Queda'].Value = $Matches[3].Trim()
+        # El tamaño es el de la imagen; el sonido se suma al final. Si la web no
+        # lo dice, yt-dlp lo calcula según avanza y lleva "~".
+        $bytes = 0.0
+        if ($parte -eq 'vídeo') {
+            if ([double]::TryParse($Matches[5], 'Float', $inv, [ref]$bytes) -and $bytes -gt 0) { $d.Fila.Cells['Tamano'].Value = '{0:N1} MB' -f ($bytes / 1MB) }
+            elseif ([double]::TryParse($Matches[6], 'Float', $inv, [ref]$bytes) -and $bytes -gt 0) { $d.Fila.Cells['Tamano'].Value = '~{0:N1} MB' -f ($bytes / 1MB) }
+        }
+    }
+    elseif ($linea.StartsWith('PROG|')) { }
+    elseif ($linea.StartsWith('TITULO|')) { $d.Fila.Cells['Video'].Value = $(if ($d.Nombre) { $d.Nombre } else { $linea.Substring(7) }) }
+    elseif ($linea.StartsWith('ARCHIVO|')) { $d.Archivo = $linea.Substring(8) }
+    elseif ($linea.Trim() -ne '') { Write-Registro "[$($d.Numero)] $linea" }
+}
+
+function Update-Descarga($d) {
+    foreach ($k in 'out', 'err') {
+        $n = 0
+        while ($d.Tareas[$k] -and $d.Tareas[$k].IsCompleted -and $n -lt 200) {
+            $linea = $null
+            if (-not $d.Tareas[$k].IsFaulted) { $linea = $d.Tareas[$k].Result }
+            if ($null -eq $linea) { $d.Tareas[$k] = $null }
+            else {
+                Read-Linea $d $linea
+                $d.Tareas[$k] = $d.Lectores[$k].ReadLineAsync()
+            }
+            $n++
+        }
+    }
+    if ($d.Tareas.out -or $d.Tareas.err -or -not $d.Proc.HasExited) { return }
+
+    $codigo = $d.Proc.ExitCode
+    $d.Proc.Dispose()
+    $d.Proc = $null
+    if ($codigo -eq 0 -and $d.Archivo -and (Test-Path -LiteralPath $d.Archivo)) {
+        $mb = (Get-Item -LiteralPath $d.Archivo).Length / 1MB
+        $d.Fila.Cells['Progreso'].Value = 100.0
+        $d.Fila.Cells['Tamano'].Value = '{0:N1} MB' -f $mb
+        Set-Estado $d 'Listo'
+        Write-Registro ('[{0}] Guardado ({1:N1} MB): {2}' -f $d.Numero, $mb, $d.Archivo)
+        if (Test-EsTs $d.Archivo) { Write-Registro "[$($d.Numero)] Esta web lo reparte en trozos y quedó en formato TS. Si no se abre, usa VLC." }
+    }
+    elseif ($d.Cancelado) { Set-Estado $d 'Cancelado' }
+    else {
+        Set-Estado $d 'Error'
+        Write-Registro "[$($d.Numero)] No se pudo descargar (código $codigo)."
+    }
+}
+
+function Update-Lote {
+    # Progreso conjunto del lote en el título y en la barra de tareas; al acabar, aviso.
+    if ($script:lote.Count -eq 0) { return }
+    if (@(Get-PorEstado 'En cola', 'Buscando', 'Descargando').Count -gt 0) {
+        $suma = 0.0
+        foreach ($d in $script:lote) {
+            if ($d.Estado -in 'Listo', 'Error', 'Cancelado') { $suma += 100 } else { $suma += [double]$d.Fila.Cells['Progreso'].Value }
+        }
+        $pct = $suma / $script:lote.Count
+        [BarraDeTareas]::Progreso($form.Handle, $pct)
+        $form.Text = '{0:N0} % · {1}' -f $pct, $script:tituloBase
+        return
+    }
+    $listas = @($script:lote | Where-Object { $_.Estado -eq 'Listo' }).Count
+    $errores = @($script:lote | Where-Object { $_.Estado -eq 'Error' }).Count
+    $script:lote.Clear()
+    [BarraDeTareas]::Quitar($form.Handle)
+    $form.Text = $script:tituloBase
+    if ($listas + $errores -eq 0) { return }
+    $texto = if ($listas -eq 1) { '1 vídeo descargado' } else { "$listas vídeos descargados" }
+    if ($errores) { $texto += " y $errores con error" }
+    $tipo = if ($errores) { 'Warning' } else { 'Info' }
+    $script:aviso.Visible = $true
+    $script:aviso.ShowBalloonTip(6000, 'Descargas terminadas', "$texto.", $tipo)
+    # Windows calla los avisos con un juego o un vídeo a pantalla completa; el parpadeo se ve igual.
+    if ([Windows.Forms.Form]::ActiveForm -ne $form) { [BarraDeTareas]::Parpadear($form.Handle) }
+}
+
+function Update-Cola {
+    foreach ($d in @(Get-PorEstado 'Buscando')) { Update-Busqueda $d }
+    foreach ($d in @(Get-PorEstado 'Descargando')) { Update-Descarga $d }
+    $huecos = [int]$numMax.Value - @(Get-PorEstado 'Buscando', 'Descargando').Count
+    if ($huecos -gt 0) {
+        foreach ($d in @(Get-PorEstado 'En cola' | Select-Object -First $huecos)) { Start-Descarga $d }
+    }
+    Update-Lote
+}
+
+# --- Aspecto ---
+
+function Get-Color([string]$html) { return [Drawing.ColorTranslator]::FromHtml($html) }
+
+$script:col = @{
+    Fondo = Get-Color '#F3F4F6'; Blanco = [Drawing.Color]::White; Texto = Get-Color '#111827'; Suave = Get-Color '#6B7280'
+    Borde = Get-Color '#D1D5DB'; Linea = Get-Color '#E5E7EB'; Acento = Get-Color '#2563EB'; AcentoOscuro = Get-Color '#1D4ED8'
+    Cabecera = Get-Color '#1E293B'; CabeceraBoton = Get-Color '#334155'; Seleccion = Get-Color '#DBEAFE'
+    Verde = Get-Color '#22C55E'; Azul = Get-Color '#3B82F6'; Pista = Get-Color '#E5E7EB'; Gris = Get-Color '#F9FAFB'
+}
+$script:letra = New-Object Drawing.Font('Segoe UI', 10)
+$script:letraFuerte = New-Object Drawing.Font('Segoe UI Semibold', 10)
+$script:letraPequena = New-Object Drawing.Font('Segoe UI', 9)
+
+function Add-Control($padre, $tipo, $x, $y, $ancho, $alto, $texto, $anclaje) {
+    $c = New-Object "Windows.Forms.$tipo"
+    $c.SetBounds($x, $y, $ancho, $alto)
+    if ($texto) { $c.Text = $texto }
+    $c.Anchor = $anclaje
+    $padre.Controls.Add($c)
+    return $c
+}
+
+function Add-Etiqueta($padre, $x, $y, $ancho, $texto, $anclaje, $letra, $color) {
+    $l = Add-Control $padre 'Label' $x $y $ancho 22 $texto $anclaje
+    if ($letra) { $l.Font = $letra }
+    if ($color) { $l.ForeColor = $color }
+    return $l
+}
+
+function Set-Boton($b, $fondo, $letra, $encima, [bool]$borde) {
+    $b.FlatStyle = 'Flat'
+    $b.BackColor = $fondo
+    $b.ForeColor = $letra
+    $b.FlatAppearance.MouseOverBackColor = $encima
+    $b.FlatAppearance.BorderSize = if ($borde) { 1 } else { 0 }
+    $b.FlatAppearance.BorderColor = $script:col.Borde
+    $b.Cursor = [Windows.Forms.Cursors]::Hand
+}
+
+function Add-Boton($padre, $x, $y, $ancho, $texto, $anclaje, [bool]$principal) {
+    $b = Add-Control $padre 'Button' $x $y $ancho 36 $texto $anclaje
+    if ($principal) {
+        Set-Boton $b $script:col.Acento $script:col.Blanco $script:col.AcentoOscuro $false
+        $b.Font = $script:letraFuerte
+    }
+    else { Set-Boton $b $script:col.Blanco $script:col.Texto $script:col.Gris $true }
+    return $b
+}
+
+function Add-Marco($padre, $x, $y, $ancho, $alto, $anclaje, $control, [int]$relleno) {
+    # Un borde fino y claro alrededor del control (el de Windows es oscuro y grueso).
+    $borde = Add-Control $padre 'Panel' $x $y $ancho $alto '' $anclaje
+    $borde.BackColor = $script:col.Borde
+    $borde.Padding = New-Object Windows.Forms.Padding 1
+    $dentro = New-Object Windows.Forms.Panel
+    $dentro.Dock = 'Fill'
+    $dentro.BackColor = $control.BackColor
+    $dentro.Padding = New-Object Windows.Forms.Padding $relleno
+    $control.Dock = 'Fill'
+    $dentro.Controls.Add($control)
+    $borde.Controls.Add($dentro)
+    return $borde
+}
+
+# --- Ventana ---
+
+[Windows.Forms.Application]::EnableVisualStyles()
+$script:ajustes = Read-Ajustes
+$form = New-Object Windows.Forms.Form
+$form.Text = $script:tituloBase
+$form.Font = $script:letra
+$form.BackColor = $script:col.Fondo
+$form.ClientSize = New-Object Drawing.Size(920, 700)
+$form.MinimumSize = New-Object Drawing.Size(860, 640)
+$form.StartPosition = 'CenterScreen'
+$icono = Join-Path $script:carpetaApp 'Descargador.ico'
+if (Test-Path -LiteralPath $icono) { $form.Icon = New-Object Drawing.Icon $icono }
+
+$script:aviso = New-Object Windows.Forms.NotifyIcon
+$script:aviso.Icon = if ($form.Icon) { $form.Icon } else { [Drawing.SystemIcons]::Information }
+$script:aviso.Text = 'Descargador de vídeos'
+
+# Los paneles se crean ya con el tamaño de la ventana: si no, los controles anclados
+# se colocan según un panel pequeño y al mostrarse quedan fuera de sitio.
+$pnlInicio = New-Object Windows.Forms.Panel
+$pnlInicio.Size = $form.ClientSize
+$pnlInicio.Dock = 'Fill'
+$pnlDescargas = New-Object Windows.Forms.Panel
+$pnlDescargas.Size = $form.ClientSize
+$pnlDescargas.Dock = 'Fill'
+$pnlDescargas.Visible = $false
+$form.Controls.AddRange(@($pnlDescargas, $pnlInicio))
+
+# Pantalla de inicio: un botón por sitio. El bloque se queda centrado al cambiar el tamaño.
+$caja = Add-Control $pnlInicio 'Panel' 70 150 780 400 '' 'None'
+function Get-ImagenIcono([int]$lado) {
+    # Cada tamaño del icono es un PNG, que Drawing.Icon no sabe convertir: se lee el
+    # menor que llegue a $lado y se reduce con buena calidad.
+    try {
+        $b = [IO.File]::ReadAllBytes($icono)
+        $tamanos = foreach ($i in 0..([BitConverter]::ToUInt16($b, 4) - 1)) {
+            $p = 6 + 16 * $i
+            [pscustomobject]@{ Ancho = $(if ($b[$p] -eq 0) { 256 } else { [int]$b[$p] }); Largo = [BitConverter]::ToInt32($b, $p + 8); Pos = [BitConverter]::ToInt32($b, $p + 12) }
+        }
+        $t = @($tamanos | Where-Object { $_.Ancho -ge $lado } | Sort-Object Ancho) + @($tamanos | Sort-Object Ancho -Descending) | Select-Object -First 1
+        $original = [Drawing.Image]::FromStream((New-Object IO.MemoryStream($b, $t.Pos, $t.Largo)))
+        $imagen = New-Object Drawing.Bitmap $lado, $lado
+        $g = [Drawing.Graphics]::FromImage($imagen)
+        $g.InterpolationMode = 'HighQualityBicubic'
+        $g.DrawImage($original, 0, 0, $lado, $lado)
+        $g.Dispose()
+        $original.Dispose()
+        return $imagen
+    }
+    catch { return $null }
+}
+if ($form.Icon) {
+    $logo = Add-Control $caja 'PictureBox' 358 0 64 64 '' 'Top, Left'
+    $logo.Image = Get-ImagenIcono 64
+    $logo.SizeMode = 'Zoom'
+}
+$titulo = Add-Etiqueta $caja 0 74 780 '¿De dónde quieres descargar?' 'Top, Left' (New-Object Drawing.Font('Segoe UI Semibold', 20)) $script:col.Texto
+$titulo.Height = 44
+$titulo.TextAlign = 'MiddleCenter'
+$sub = Add-Etiqueta $caja 0 120 780 'Elige un sitio. Luego podrás cambiarlo sin perder las descargas.' 'Top, Left' $null $script:col.Suave
+$sub.TextAlign = 'MiddleCenter'
+$x = 15
+foreach ($s in $script:sitios.Values) {
+    $b = Add-Control $caja 'Button' $x 166 230 140 $s.Nombre 'Top, Left'
+    Set-Boton $b (Get-Color $s.Fondo) ([Drawing.Color]::FromName($s.Letra)) ([Windows.Forms.ControlPaint]::Dark((Get-Color $s.Fondo), 0.05)) $false
+    $b.Tag = $s.Nombre
+    $b.Font = New-Object Drawing.Font('Segoe UI', 22, [Drawing.FontStyle]::Bold)
+    $b.Add_Click({ Show-Sitio $this.Tag })
+    $det = Add-Etiqueta $caja $x 314 230 $s.Detalle 'Top, Left' $null $script:col.Texto
+    $det.TextAlign = 'TopCenter'
+    if ($s.Nombre -eq $script:ajustes.Sitio) {
+        $ult = Add-Etiqueta $caja $x 338 230 'Usado la última vez' 'Top, Left' $script:letraPequena $script:col.Acento
+        $ult.TextAlign = 'TopCenter'
+    }
+    $x += 260
+}
+$lblInicioCarpeta = Add-Etiqueta $caja 0 372 780 '' 'Top, Left' $script:letraPequena $script:col.Suave
+$lblInicioCarpeta.TextAlign = 'MiddleCenter'
+
+# Pantalla de descargas. Arriba, una cabecera oscura con los sitios.
+$cabecera = Add-Control $pnlDescargas 'Panel' 0 0 920 64 '' 'Top, Left, Right'
+$cabecera.BackColor = $script:col.Cabecera
+if ($form.Icon) {
+    $mini = Add-Control $cabecera 'PictureBox' 20 16 32 32 '' 'Top, Left'
+    $mini.Image = Get-ImagenIcono 32
+    $mini.SizeMode = 'Zoom'
+}
+$nombreApp = Add-Etiqueta $cabecera 60 18 230 'Descargador de vídeos' 'Top, Left' (New-Object Drawing.Font('Segoe UI Semibold', 13)) $script:col.Blanco
+$nombreApp.Height = 30
+$botonesSitio = @()
+$x = 300
+foreach ($s in $script:sitios.Values) {
+    $rb = Add-Control $cabecera 'RadioButton' $x 14 112 36 $s.Nombre 'Top, Left'
+    $rb.Tag = $s.Nombre
+    $rb.Appearance = 'Button'
+    $rb.TextAlign = 'MiddleCenter'
+    Set-Boton $rb $script:col.CabeceraBoton $script:col.Blanco (Get-Color '#475569') $false
+    $rb.FlatAppearance.CheckedBackColor = Get-Color $s.Fondo
+    $rb.Font = New-Object Drawing.Font('Segoe UI Semibold', 10.5)
+    $rb.Add_Click({ Show-Sitio $this.Tag })
+    $botonesSitio += $rb
+    $x += 120
+}
+
+$lblUrls = Add-Etiqueta $pnlDescargas 20 80 600 '' 'Top, Left' (New-Object Drawing.Font('Segoe UI Semibold', 11)) $script:col.Texto
+$lblUrls.Height = 24
+[void](Add-Etiqueta $pnlDescargas 20 104 780 'Uno por línea. También puedes arrastrarlos a la ventana. Ctrl+Intro descarga.' 'Top, Left, Right' $script:letraPequena $script:col.Suave)
+$txtUrls = New-Object Windows.Forms.TextBox
+$txtUrls.Multiline = $true
+$txtUrls.ScrollBars = 'Vertical'
+$txtUrls.AcceptsReturn = $true
+$txtUrls.BorderStyle = 'None'
+$txtUrls.BackColor = $script:col.Blanco
+$marcoUrls = Add-Marco $pnlDescargas 20 130 780 84 'Top, Left, Right' $txtUrls 6
+$btnPegar = Add-Boton $pnlDescargas 810 130 90 'Pegar' 'Top, Right' $false
+
+[void](Add-Etiqueta $pnlDescargas 20 226 160 'Calidad' 'Top, Left' $script:letraPequena $script:col.Suave)
+$cmbCalidad = Add-Control $pnlDescargas 'ComboBox' 20 248 170 28 '' 'Top, Left'
+$cmbCalidad.DropDownStyle = 'DropDownList'
+$cmbCalidad.FlatStyle = 'Flat'
+$cmbCalidad.BackColor = $script:col.Blanco
+# Dibujado a mano: si no, Windows pinta la opción elegida sobre fondo gris.
+$cmbCalidad.DrawMode = 'OwnerDrawFixed'
+$cmbCalidad.ItemHeight = 22
+$cmbCalidad.Add_DrawItem({
+    param($origen, $e)
+    if ($e.Index -lt 0) { return }
+    $marcada = ($e.State -band [Windows.Forms.DrawItemState]::Selected) -and -not ($e.State -band [Windows.Forms.DrawItemState]::ComboBoxEdit)
+    $pincel = New-Object Drawing.SolidBrush $(if ($marcada) { $script:col.Seleccion } else { $script:col.Blanco })
+    $e.Graphics.FillRectangle($pincel, $e.Bounds)
+    $pincel.Dispose()
+    $zona = New-Object Drawing.Rectangle(($e.Bounds.X + 4), $e.Bounds.Y, ($e.Bounds.Width - 4), $e.Bounds.Height)
+    [Windows.Forms.TextRenderer]::DrawText($e.Graphics, [string]$origen.Items[$e.Index], $origen.Font, $zona, $script:col.Texto, [Windows.Forms.TextFormatFlags]'Left, VerticalCenter')
+})
+foreach ($q in $script:calidades.Keys) { [void]$cmbCalidad.Items.Add($q) }
+$cmbCalidad.SelectedItem = $script:ajustes.Calidad
+
+[void](Add-Etiqueta $pnlDescargas 205 226 70 'A la vez' 'Top, Left' $script:letraPequena $script:col.Suave)
+$numMax = Add-Control $pnlDescargas 'NumericUpDown' 205 248 60 28 '' 'Top, Left'
+$numMax.Minimum = 1
+$numMax.Maximum = 4
+$numMax.Value = $script:ajustes.ALaVez
+$numMax.BorderStyle = 'FixedSingle'
+
+[void](Add-Etiqueta $pnlDescargas 280 226 200 'Guardar en' 'Top, Left' $script:letraPequena $script:col.Suave)
+$txtCarpeta = New-Object Windows.Forms.TextBox
+$txtCarpeta.ReadOnly = $true
+$txtCarpeta.BorderStyle = 'None'
+$txtCarpeta.BackColor = $script:col.Blanco
+$txtCarpeta.Text = $script:ajustes.Carpeta
+$marcoCarpeta = Add-Marco $pnlDescargas 280 247 420 30 'Top, Left, Right' $txtCarpeta 5
+$btnCarpeta = Add-Boton $pnlDescargas 710 247 90 'Cambiar' 'Top, Right' $false
+$btnAbrir = Add-Boton $pnlDescargas 810 247 90 'Abrir' 'Top, Right' $false
+$btnCarpeta.Height = 30
+$btnAbrir.Height = 30
+
+$btnDescargar = Add-Boton $pnlDescargas 20 294 150 'Descargar' 'Top, Left' $true
+$btnCancelar = Add-Boton $pnlDescargas 180 294 170 'Cancelar selección' 'Top, Left' $false
+$btnReintentar = Add-Boton $pnlDescargas 360 294 180 'Reintentar selección' 'Top, Left' $false
+$btnQuitar = Add-Boton $pnlDescargas 740 294 160 'Quitar terminadas' 'Top, Right' $false
+
+$grid = New-Object Windows.Forms.DataGridView
+$grid.BorderStyle = 'None'
+$grid.BackgroundColor = $script:col.Blanco
+$grid.AllowUserToAddRows = $false
+$grid.AllowUserToDeleteRows = $false
+$grid.AllowUserToResizeRows = $false
+$grid.ReadOnly = $true
+$grid.RowHeadersVisible = $false
+$grid.SelectionMode = 'FullRowSelect'
+$grid.CellBorderStyle = 'SingleHorizontal'
+$grid.GridColor = $script:col.Linea
+$grid.RowTemplate.Height = 34
+$grid.EnableHeadersVisualStyles = $false
+$grid.ColumnHeadersBorderStyle = 'None'
+$grid.ColumnHeadersHeightSizeMode = 'DisableResizing'
+$grid.ColumnHeadersHeight = 36
+$grid.ColumnHeadersDefaultCellStyle.BackColor = $script:col.Gris
+$grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = $script:col.Gris
+$grid.ColumnHeadersDefaultCellStyle.ForeColor = $script:col.Suave
+$grid.ColumnHeadersDefaultCellStyle.Font = $script:letraFuerte
+$grid.ColumnHeadersDefaultCellStyle.Padding = New-Object Windows.Forms.Padding(6, 0, 6, 0)
+$grid.DefaultCellStyle.Padding = New-Object Windows.Forms.Padding(6, 0, 6, 0)
+$grid.DefaultCellStyle.ForeColor = $script:col.Texto
+$grid.DefaultCellStyle.SelectionBackColor = $script:col.Seleccion
+$grid.DefaultCellStyle.SelectionForeColor = $script:col.Texto
+$columnas = @(@('Numero', '#', 44), @('Sitio', 'Sitio', 80), @('Video', 'Vídeo', 0), @('Estado', 'Estado', 125), @('Progreso', 'Progreso', 150),
+              @('Tamano', 'Tamaño', 95), @('Velocidad', 'Velocidad', 100), @('Queda', 'Queda', 70))
+foreach ($c in $columnas) {
+    $columna = New-Object Windows.Forms.DataGridViewTextBoxColumn
+    $columna.Name = $c[0]
+    $columna.HeaderText = $c[1]
+    $columna.SortMode = 'NotSortable'
+    if ($c[2] -eq 0) { $columna.AutoSizeMode = 'Fill' } else { $columna.Width = $c[2] }
+    [void]$grid.Columns.Add($columna)
+}
+# Evita el parpadeo al actualizar las barras.
+[Windows.Forms.DataGridView].GetProperty('DoubleBuffered', [Reflection.BindingFlags]'Instance, NonPublic').SetValue($grid, $true, $null)
+$marcoGrid = Add-Marco $pnlDescargas 20 344 880 216 'Top, Bottom, Left, Right' $grid 0
+
+$lblEstado = Add-Etiqueta $pnlDescargas 20 570 880 'Pega los enlaces y pulsa Descargar.' 'Bottom, Left, Right' $script:letraFuerte $script:col.Texto
+$txtLog = New-Object Windows.Forms.TextBox
+$txtLog.Multiline = $true
+$txtLog.ScrollBars = 'Vertical'
+$txtLog.ReadOnly = $true
+$txtLog.BorderStyle = 'None'
+$txtLog.BackColor = $script:col.Gris
+$txtLog.ForeColor = Get-Color '#374151'
+$txtLog.Font = $script:letraPequena
+$marcoLog = Add-Marco $pnlDescargas 20 596 880 88 'Bottom, Left, Right' $txtLog 6
+
+# Menú del clic derecho sobre la lista.
+$menu = New-Object Windows.Forms.ContextMenuStrip
+$menu.Font = $script:letra
+$miAbrir = $menu.Items.Add('Abrir vídeo')
+$miAbrir.Font = $script:letraFuerte
+$miCarpeta = $menu.Items.Add('Mostrar en la carpeta')
+$miCopiar = $menu.Items.Add('Copiar enlace')
+[void]$menu.Items.Add((New-Object Windows.Forms.ToolStripSeparator))
+$miReintentar = $menu.Items.Add('Reintentar')
+$miCancelar = $menu.Items.Add('Cancelar')
+$miQuitar = $menu.Items.Add('Quitar de la lista')
+$grid.ContextMenuStrip = $menu
+
+function Show-Sitio([string]$nombre) {
+    $s = $script:sitios[$nombre]
+    $script:sitioActual = $s
+    foreach ($rb in $botonesSitio) {
+        $activo = $rb.Tag -eq $nombre
+        $rb.Checked = $activo
+        $rb.ForeColor = if ($activo) { [Drawing.Color]::FromName($script:sitios[$rb.Tag].Letra) } else { $script:col.Blanco }
+    }
+    $lblUrls.Text = "Enlaces de $nombre"
+    $script:tituloBase = "Descargador de vídeos · $nombre"
+    $form.Text = $script:tituloBase
+    $pnlInicio.Visible = $false
+    $pnlDescargas.Visible = $true
+    [void]$txtUrls.Focus()
+}
+
+$timer = New-Object Windows.Forms.Timer
+$timer.Interval = 150
+
+$btnDescargar.Add_Click({ Add-Enlaces })
+$btnPegar.Add_Click({ Add-TextoEnlaces ([Windows.Forms.Clipboard]::GetText()) })
+$btnCancelar.Add_Click({ foreach ($d in Get-Seleccion) { Stop-Descarga $d } })
+$btnReintentar.Add_Click({ Restart-Seleccionadas })
+$btnQuitar.Add_Click({ Remove-Descargas $script:descargas })
+$timer.Add_Tick({
+    try { Receive-Entrantes } catch { Write-Registro "No se pudieron leer los enlaces del buscador: $($_.Exception.Message)" }
+    Update-Cola
+})
+$btnAbrir.Add_Click({
+    if (Test-Path -LiteralPath $txtCarpeta.Text) { Start-Process explorer.exe -ArgumentList "`"$($txtCarpeta.Text)`"" }
+})
+$btnCarpeta.Add_Click({
+    $dlg = New-Object Windows.Forms.FolderBrowserDialog
+    $dlg.SelectedPath = $txtCarpeta.Text
+    if ($dlg.ShowDialog($form) -eq 'OK') { $txtCarpeta.Text = $dlg.SelectedPath; Save-Ajustes }
+    $dlg.Dispose()
+})
+$txtCarpeta.Add_TextChanged({ $lblInicioCarpeta.Text = "Los vídeos se guardarán en $($txtCarpeta.Text)" })
+$lblInicioCarpeta.Text = "Los vídeos se guardarán en $($txtCarpeta.Text)"
+$txtUrls.Add_KeyDown({
+    param($origen, $e)
+    if ($e.Control -and $e.KeyCode -eq 'Return') { $e.SuppressKeyPress = $true; Add-Enlaces }
+})
+
+# Arrastrar enlaces desde el navegador a la ventana.
+foreach ($c in @($pnlDescargas, $txtUrls, $grid, $lblUrls)) {
+    $c.AllowDrop = $true
+    $c.Add_DragEnter({
+        param($origen, $e)
+        if ($e.Data.GetDataPresent([Windows.Forms.DataFormats]::UnicodeText) -or $e.Data.GetDataPresent([Windows.Forms.DataFormats]::Text)) { $e.Effect = 'Copy' }
+    })
+    $c.Add_DragDrop({
+        param($origen, $e)
+        $texto = [string]$e.Data.GetData([Windows.Forms.DataFormats]::UnicodeText)
+        if (-not $texto) { $texto = [string]$e.Data.GetData([Windows.Forms.DataFormats]::Text) }
+        Add-TextoEnlaces $texto
+    })
+}
+
+$grid.Add_CellDoubleClick({
+    param($origen, $e)
+    if ($e.RowIndex -ge 0) { Open-Archivo $grid.Rows[$e.RowIndex].Tag }
+})
+$grid.Add_CellMouseDown({
+    param($origen, $e)
+    # El clic derecho selecciona la fila, salvo si ya forma parte de la selección.
+    if ($e.Button -eq 'Right' -and $e.RowIndex -ge 0 -and -not $grid.Rows[$e.RowIndex].Selected) {
+        $grid.ClearSelection()
+        $grid.Rows[$e.RowIndex].Selected = $true
+    }
+})
+$grid.Add_KeyDown({
+    param($origen, $e)
+    if ($e.KeyCode -eq 'Delete') { Remove-Descargas (Get-Seleccion) }
+})
+$menu.Add_Opening({
+    param($origen, $e)
+    # @() porque en PowerShell 5.1 un solo objeto no tiene .Count.
+    $sel = @(Get-Seleccion)
+    if (-not $sel) { $e.Cancel = $true; return }
+    $conArchivo = @($sel | Where-Object { $_.Estado -eq 'Listo' -and $_.Archivo -and (Test-Path -LiteralPath $_.Archivo) })
+    $miAbrir.Enabled = $sel.Count -eq 1 -and $conArchivo.Count -eq 1
+    $miCarpeta.Enabled = $sel.Count -eq 1 -and $conArchivo.Count -eq 1
+    $miReintentar.Enabled = @($sel | Where-Object { $_.Estado -in 'Error', 'Cancelado' }).Count -gt 0
+    $miCancelar.Enabled = @($sel | Where-Object { $_.Estado -in 'En cola', 'Buscando', 'Descargando' }).Count -gt 0
+    $miQuitar.Enabled = @($sel | Where-Object { $_.Estado -in 'Listo', 'Error', 'Cancelado' }).Count -gt 0
+})
+$miAbrir.Add_Click({ Open-Archivo (Get-Seleccion | Select-Object -First 1) })
+$miCarpeta.Add_Click({ Show-EnCarpeta (Get-Seleccion | Select-Object -First 1) })
+$miCopiar.Add_Click({ [Windows.Forms.Clipboard]::SetText(((Get-Seleccion | ForEach-Object { $_.Url }) -join [Environment]::NewLine)) })
+$miReintentar.Add_Click({ Restart-Seleccionadas })
+$miCancelar.Add_Click({ foreach ($d in Get-Seleccion) { Stop-Descarga $d } })
+$miQuitar.Add_Click({ Remove-Descargas (Get-Seleccion) })
+
+$grid.Add_CellPainting({
+    param($origen, $e)
+    if ($e.RowIndex -lt 0 -or $grid.Columns[$e.ColumnIndex].Name -ne 'Progreso') { return }
+    $pct = [double]$e.Value
+    $estado = $grid.Rows[$e.RowIndex].Tag.Estado
+    $r = $e.CellBounds
+    $e.PaintBackground($r, $true)
+    $zona = New-Object Drawing.Rectangle(($r.X + 8), ($r.Y + 11), ($r.Width - 50), ($r.Height - 22))
+    $relleno = if ($estado -eq 'Listo') { $script:col.Verde } else { $script:col.Azul }
+    $pincel = New-Object Drawing.SolidBrush $script:col.Pista
+    $e.Graphics.FillRectangle($pincel, $zona)
+    $pincel.Color = $relleno
+    $e.Graphics.FillRectangle($pincel, $zona.X, $zona.Y, [int]($zona.Width * [Math]::Min(100, $pct) / 100), $zona.Height)
+    $pincel.Dispose()
+    $texto = New-Object Drawing.Rectangle(($zona.Right + 4), $r.Y, 38, $r.Height)
+    [Windows.Forms.TextRenderer]::DrawText($e.Graphics, ('{0:N0}%' -f $pct), $script:letraPequena, $texto, $script:col.Suave, [Windows.Forms.TextFormatFlags]'Right, VerticalCenter')
+    $e.Handled = $true
+})
+
+$script:aviso.Add_BalloonTipClicked({
+    $script:aviso.Visible = $false
+    if ($form.WindowState -eq 'Minimized') { $form.WindowState = 'Normal' }
+    $form.Activate()
+})
+$script:aviso.Add_BalloonTipClosed({ $script:aviso.Visible = $false })
+
+if ($script:ajustes.Ancho) { $form.Size = New-Object Drawing.Size($script:ajustes.Ancho, $script:ajustes.Alto) }
+$form.Add_Shown({ if ($script:ajustes.Maximizada) { $form.WindowState = 'Maximized' } })
+$form.Add_FormClosing({
+    param($origen, $e)
+    $n = @(Get-PorEstado 'Descargando').Count
+    if ($n -gt 0 -and $e.CloseReason -eq 'UserClosing') {
+        $r = [Windows.Forms.MessageBox]::Show("Hay $n en curso. ¿Cerrar y cancelarlas?", 'Descargas en curso', 'YesNo', 'Question')
+        if ($r -ne 'Yes') { $e.Cancel = $true; return }
+    }
+    Save-Ajustes
+    $timer.Stop()
+    foreach ($d in @(Get-PorEstado 'Descargando')) { Stop-Descarga $d }
+    $script:aviso.Visible = $false
+    $script:aviso.Dispose()
+})
+
+$timer.Start()
+[void]$form.ShowDialog()

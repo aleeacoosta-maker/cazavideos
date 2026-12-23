@@ -1,6 +1,6 @@
 ﻿# Descargador de vídeos en mp4 desde ok.ru, Yandex y YouTube, varios a la vez.
-# Al abrirlo pregunta de qué sitio descargar, y luego se puede cambiar de sitio
-# sin perder la lista. Necesita en esta carpeta yt-dlp.exe y, para YouTube,
+# El sitio se elige en las pestañas de la derecha y se puede cambiar sin perder la
+# lista; en la página de inicio se reconoce solo al pegar un enlace. Necesita en esta carpeta yt-dlp.exe y, para YouTube,
 # deno.exe (ejecuta el código JavaScript que YouTube exige) y ffmpeg.exe (une
 # imagen y sonido, y arregla los vídeos que llegan en trozos).
 #
@@ -210,7 +210,7 @@ function Read-Ajustes {
         if ($script:calidades.Contains([string]$j.Calidad)) { $a.Calidad = [string]$j.Calidad }
         if ([int]$j.ALaVez -ge 1 -and [int]$j.ALaVez -le 4) { $a.ALaVez = [int]$j.ALaVez }
         if ($script:sitios.Contains([string]$j.Sitio)) { $a.Sitio = [string]$j.Sitio }
-        if ([int]$j.Ancho -ge 860 -and [int]$j.Alto -ge 640) { $a.Ancho = [int]$j.Ancho; $a.Alto = [int]$j.Alto }
+        if ([int]$j.Ancho -ge 1040 -and [int]$j.Alto -ge 660) { $a.Ancho = [int]$j.Ancho; $a.Alto = [int]$j.Alto }
         $a.Maximizada = [bool]$j.Maximizada
     }
     catch { }
@@ -265,9 +265,9 @@ function Update-Resumen {
     if ($n['Buscando']) { $partes += "$($n['Buscando']) buscando" }
     if ($n['Descargando']) { $partes += "$($n['Descargando']) descargando" }
     if ($n['En cola']) { $partes += "$($n['En cola']) en cola" }
-    if ($n['Listo']) { $partes += "$($n['Listo']) terminadas" }
+    if ($n['Listo']) { $partes += "$($n['Listo']) terminada$(if ($n['Listo'] -gt 1) { 's' })" }
     if ($n['Error']) { $partes += "$($n['Error']) con error" }
-    if ($n['Cancelado']) { $partes += "$($n['Cancelado']) canceladas" }
+    if ($n['Cancelado']) { $partes += "$($n['Cancelado']) cancelada$(if ($n['Cancelado'] -gt 1) { 's' })" }
     $lblEstado.Text = if ($partes) { $partes -join '  ·  ' } else { 'Pega los enlaces y pulsa Descargar.' }
 }
 
@@ -280,6 +280,47 @@ function Add-TextoEnlaces([string]$texto) {
     if ($txtUrls.Text.Trim()) { $txtUrls.AppendText([Environment]::NewLine + $texto) } else { $txtUrls.Text = $texto }
     $txtUrls.SelectionStart = $txtUrls.TextLength
     [void]$txtUrls.Focus()
+}
+
+function Add-DesdeInicio([string]$texto) {
+    # Enlaces pegados o soltados en la página de inicio: se abre la pestaña del sitio
+    # del primero, con los enlaces ya puestos. Lo que no sea un enlace se descarta.
+    $enlaces = @()
+    $sitio = $null
+    foreach ($t in ($texto -split '\s+')) {
+        if ($t -eq '') { continue }
+        $suyo = $script:sitios.Values | Where-Object { & $_.Funcion $t } | Select-Object -First 1
+        if (-not $suyo) { continue }
+        if (-not $sitio) { $sitio = $suyo }
+        $enlaces += $t
+    }
+    if ($sitio) {
+        Show-Sitio $sitio.Nombre
+        Add-TextoEnlaces ($enlaces -join [Environment]::NewLine)
+        return
+    }
+    $lblPista.ForeColor = Get-Color '#B91C1C'
+    $lblPista.Text = if ($texto.Trim()) { 'Eso no es un enlace de ok.ru, Yandex ni YouTube.' } else { 'No hay ningún enlace copiado. Cópialo en el navegador y vuelve a pulsar.' }
+}
+
+function Update-Ultimos {
+    # Los descargados con este programa se reconocen porque su nombre acaba en "[id-calidad]".
+    $archivos = @()
+    if (Test-Path -LiteralPath $txtCarpeta.Text -PathType Container) {
+        $archivos = @(Get-ChildItem -LiteralPath $txtCarpeta.Text -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '\[[^\[\]]+-[^\[\]]+\]\.(mp4|mkv|webm|m4v|mov)$' } |
+            Sort-Object CreationTime -Descending | Select-Object -First 5)
+    }
+    $ultimos.Rows.Clear()
+    foreach ($f in $archivos) {
+        $i = $ultimos.Rows.Add([object[]]@(($f.BaseName -replace '\s*\[[^\[\]]+\]$', ''), ('{0:N1} MB' -f ($f.Length / 1MB)), $f.CreationTime.ToString('dd/MM/yyyy HH:mm')))
+        $ultimos.Rows[$i].Tag = $f.FullName
+        foreach ($c in 'Tamano', 'Fecha') { $ultimos.Rows[$i].Cells[$c].Style.ForeColor = $script:col.Suave }
+    }
+    $ultimos.ClearSelection()
+    $ultimos.Visible = $archivos.Count -gt 0
+    $lblSinVideos.Visible = $archivos.Count -eq 0
+    $lblDoble.Visible = $archivos.Count -gt 0
 }
 
 function Test-Necesita($sitio) {
@@ -337,7 +378,7 @@ function Add-Enlaces {
     $txtUrls.Text = $noValidos -join [Environment]::NewLine
     foreach ($x in $noValidos) {
         $otro = $script:sitios.Values | Where-Object { $_ -ne $sitio -and (& $_.Funcion $x) } | Select-Object -First 1
-        if ($otro) { Write-Registro "Es de $($otro.Nombre), no de $($sitio.Nombre): cambia de sitio arriba. $x" }
+        if ($otro) { Write-Registro "Es de $($otro.Nombre), no de $($sitio.Nombre): elige su pestaña a la derecha. $x" }
         else { Write-Registro "No es un enlace de $($sitio.Nombre): $x" }
     }
 }
@@ -362,7 +403,7 @@ function Add-EnlacesExternos([string[]]$lineas) {
     }
     if (-not $llegados) { return }
     if (-not $script:sitioActual) {
-        # Aún en la pantalla de inicio: se abre el sitio del primer enlace.
+        # Aún no se ha elegido ninguno: se abre el sitio del primer enlace.
         $primero = $llegados | Where-Object { $script:sitios.Contains($_.Sitio.Nombre) } | Select-Object -First 1
         $nombreSitio = if ($primero) { $primero.Sitio.Nombre } elseif ($script:ajustes.Sitio) { $script:ajustes.Sitio } else { @($script:sitios.Keys)[0] }
         Show-Sitio $nombreSitio
@@ -569,6 +610,7 @@ function Update-Descarga($d) {
         $d.Fila.Cells['Progreso'].Value = 100.0
         $d.Fila.Cells['Tamano'].Value = '{0:N1} MB' -f $mb
         Set-Estado $d 'Listo'
+        if ($pnlInicio.Visible) { Update-Ultimos }
         Write-Registro ('[{0}] Guardado ({1:N1} MB): {2}' -f $d.Numero, $mb, $d.Archivo)
         if (Test-EsTs $d.Archivo) { Write-Registro "[$($d.Numero)] Esta web lo reparte en trozos y quedó en formato TS. Si no se abre, usa VLC." }
     }
@@ -682,6 +724,50 @@ function Add-Marco($padre, $x, $y, $ancho, $alto, $anclaje, $control, [int]$rell
     return $borde
 }
 
+function New-Lista {
+    # Tabla con el aspecto del programa: la usan las descargas y los últimos vídeos.
+    $t = New-Object Windows.Forms.DataGridView
+    $t.BorderStyle = 'None'
+    $t.BackgroundColor = $script:col.Blanco
+    $t.AllowUserToAddRows = $false
+    $t.AllowUserToDeleteRows = $false
+    $t.AllowUserToResizeRows = $false
+    $t.ReadOnly = $true
+    $t.RowHeadersVisible = $false
+    $t.SelectionMode = 'FullRowSelect'
+    $t.CellBorderStyle = 'SingleHorizontal'
+    $t.GridColor = $script:col.Linea
+    $t.RowTemplate.Height = 34
+    $t.EnableHeadersVisualStyles = $false
+    $t.ColumnHeadersBorderStyle = 'None'
+    $t.ColumnHeadersHeightSizeMode = 'DisableResizing'
+    $t.ColumnHeadersHeight = 36
+    $t.ColumnHeadersDefaultCellStyle.BackColor = $script:col.Gris
+    $t.ColumnHeadersDefaultCellStyle.SelectionBackColor = $script:col.Gris
+    $t.ColumnHeadersDefaultCellStyle.ForeColor = $script:col.Suave
+    $t.ColumnHeadersDefaultCellStyle.Font = $script:letraFuerte
+    $t.ColumnHeadersDefaultCellStyle.Padding = New-Object Windows.Forms.Padding(6, 0, 6, 0)
+    $t.DefaultCellStyle.Padding = New-Object Windows.Forms.Padding(6, 0, 6, 0)
+    $t.DefaultCellStyle.ForeColor = $script:col.Texto
+    $t.DefaultCellStyle.SelectionBackColor = $script:col.Seleccion
+    $t.DefaultCellStyle.SelectionForeColor = $script:col.Texto
+    # Evita el parpadeo al actualizar las barras.
+    [Windows.Forms.DataGridView].GetProperty('DoubleBuffered', [Reflection.BindingFlags]'Instance, NonPublic').SetValue($t, $true, $null)
+    return $t
+}
+
+function Add-Columnas($tabla, $columnas) {
+    # Cada columna es: nombre, título, ancho (0 = ocupa lo que quede).
+    foreach ($c in $columnas) {
+        $columna = New-Object Windows.Forms.DataGridViewTextBoxColumn
+        $columna.Name = $c[0]
+        $columna.HeaderText = $c[1]
+        $columna.SortMode = 'NotSortable'
+        if ($c[2] -eq 0) { $columna.AutoSizeMode = 'Fill' } else { $columna.Width = $c[2] }
+        [void]$tabla.Columns.Add($columna)
+    }
+}
+
 # --- Ventana ---
 
 [Windows.Forms.Application]::EnableVisualStyles()
@@ -690,9 +776,10 @@ $form = New-Object Windows.Forms.Form
 $form.Text = $script:tituloBase
 $form.Font = $script:letra
 $form.BackColor = $script:col.Fondo
-$form.ClientSize = New-Object Drawing.Size(920, 700)
-$form.MinimumSize = New-Object Drawing.Size(860, 640)
+$form.ClientSize = New-Object Drawing.Size(1080, 700)
+$form.MinimumSize = New-Object Drawing.Size(1040, 660)
 $form.StartPosition = 'CenterScreen'
+$form.KeyPreview = $true
 $icono = Join-Path $script:carpetaApp 'Descargador.ico'
 if (Test-Path -LiteralPath $icono) { $form.Icon = New-Object Drawing.Icon $icono }
 
@@ -700,19 +787,23 @@ $script:aviso = New-Object Windows.Forms.NotifyIcon
 $script:aviso.Icon = if ($form.Icon) { $form.Icon } else { [Drawing.SystemIcons]::Information }
 $script:aviso.Text = 'Descargador de vídeos'
 
-# Los paneles se crean ya con el tamaño de la ventana: si no, los controles anclados
-# se colocan según un panel pequeño y al mostrarse quedan fuera de sitio.
-$pnlInicio = New-Object Windows.Forms.Panel
-$pnlInicio.Size = $form.ClientSize
-$pnlInicio.Dock = 'Fill'
-$pnlDescargas = New-Object Windows.Forms.Panel
-$pnlDescargas.Size = $form.ClientSize
-$pnlDescargas.Dock = 'Fill'
+# Arriba la cabecera, a la derecha las pestañas y en el hueco que queda una de las
+# dos páginas: inicio o descargas. Los paneles se crean ya con su tamaño: si no, los
+# controles anclados se colocan según un panel pequeño y al mostrarse quedan fuera de sitio.
+function New-Panel([int]$ancho, [int]$alto, [string]$acople, $fondo) {
+    $p = New-Object Windows.Forms.Panel
+    $p.Size = New-Object Drawing.Size($ancho, $alto)
+    $p.Dock = $acople
+    $p.BackColor = $fondo
+    return $p
+}
+$cabecera = New-Panel 1080 56 'Top' $script:col.Cabecera
+$lateral = New-Panel 168 644 'Right' $script:col.Cabecera
+$pnlInicio = New-Panel 912 644 'Fill' $script:col.Fondo
+$pnlDescargas = New-Panel 912 644 'Fill' $script:col.Fondo
 $pnlDescargas.Visible = $false
-$form.Controls.AddRange(@($pnlDescargas, $pnlInicio))
+$form.Controls.AddRange(@($pnlDescargas, $pnlInicio, $lateral, $cabecera))
 
-# Pantalla de inicio: un botón por sitio. El bloque se queda centrado al cambiar el tamaño.
-$caja = Add-Control $pnlInicio 'Panel' 70 150 780 400 '' 'None'
 function Get-ImagenIcono([int]$lado) {
     # Cada tamaño del icono es un PNG, que Drawing.Icon no sabe convertir: se lee el
     # menor que llegue a $lado y se reduce con buena calidad.
@@ -734,73 +825,152 @@ function Get-ImagenIcono([int]$lado) {
     }
     catch { return $null }
 }
-if ($form.Icon) {
-    $logo = Add-Control $caja 'PictureBox' 358 0 64 64 '' 'Top, Left'
-    $logo.Image = Get-ImagenIcono 64
-    $logo.SizeMode = 'Zoom'
-}
-$titulo = Add-Etiqueta $caja 0 74 780 '¿De dónde quieres descargar?' 'Top, Left' (New-Object Drawing.Font('Segoe UI Semibold', 20)) $script:col.Texto
-$titulo.Height = 44
-$titulo.TextAlign = 'MiddleCenter'
-$sub = Add-Etiqueta $caja 0 120 780 'Elige un sitio. Luego podrás cambiarlo sin perder las descargas.' 'Top, Left' $null $script:col.Suave
-$sub.TextAlign = 'MiddleCenter'
-$x = 15
-foreach ($s in $script:sitios.Values) {
-    $b = Add-Control $caja 'Button' $x 166 230 140 $s.Nombre 'Top, Left'
-    Set-Boton $b (Get-Color $s.Fondo) ([Drawing.Color]::FromName($s.Letra)) ([Windows.Forms.ControlPaint]::Dark((Get-Color $s.Fondo), 0.05)) $false
-    $b.Tag = $s.Nombre
-    $b.Font = New-Object Drawing.Font('Segoe UI', 22, [Drawing.FontStyle]::Bold)
-    $b.Add_Click({ Show-Sitio $this.Tag })
-    $det = Add-Etiqueta $caja $x 314 230 $s.Detalle 'Top, Left' $null $script:col.Texto
-    $det.TextAlign = 'TopCenter'
-    if ($s.Nombre -eq $script:ajustes.Sitio) {
-        $ult = Add-Etiqueta $caja $x 338 230 'Usado la última vez' 'Top, Left' $script:letraPequena $script:col.Acento
-        $ult.TextAlign = 'TopCenter'
-    }
-    $x += 260
-}
-$lblInicioCarpeta = Add-Etiqueta $caja 0 372 780 '' 'Top, Left' $script:letraPequena $script:col.Suave
-$lblInicioCarpeta.TextAlign = 'MiddleCenter'
 
-# Pantalla de descargas. Arriba, una cabecera oscura con los sitios.
-$cabecera = Add-Control $pnlDescargas 'Panel' 0 0 920 64 '' 'Top, Left, Right'
-$cabecera.BackColor = $script:col.Cabecera
 if ($form.Icon) {
-    $mini = Add-Control $cabecera 'PictureBox' 20 16 32 32 '' 'Top, Left'
+    $mini = Add-Control $cabecera 'PictureBox' 20 12 32 32 '' 'Top, Left'
     $mini.Image = Get-ImagenIcono 32
     $mini.SizeMode = 'Zoom'
 }
-$nombreApp = Add-Etiqueta $cabecera 60 18 230 'Descargador de vídeos' 'Top, Left' (New-Object Drawing.Font('Segoe UI Semibold', 13)) $script:col.Blanco
+$nombreApp = Add-Etiqueta $cabecera 60 14 300 'Descargador de vídeos' 'Top, Left' (New-Object Drawing.Font('Segoe UI Semibold', 13)) $script:col.Blanco
 $nombreApp.Height = 30
-$botonesSitio = @()
-$x = 300
-foreach ($s in $script:sitios.Values) {
-    $rb = Add-Control $cabecera 'RadioButton' $x 14 112 36 $s.Nombre 'Top, Left'
-    $rb.Tag = $s.Nombre
-    $rb.Appearance = 'Button'
-    $rb.TextAlign = 'MiddleCenter'
-    Set-Boton $rb $script:col.CabeceraBoton $script:col.Blanco (Get-Color '#475569') $false
-    $rb.FlatAppearance.CheckedBackColor = Get-Color $s.Fondo
-    $rb.Font = New-Object Drawing.Font('Segoe UI Semibold', 10.5)
-    $rb.Add_Click({ Show-Sitio $this.Tag })
-    $botonesSitio += $rb
-    $x += 120
+
+# Pestañas. Son botones dibujados a mano: la elegida es más larga y del color de la
+# página, así que parece unida a ella. La banda del color del sitio va por fuera en la
+# elegida y por dentro en las demás.
+$script:pestana = 'Inicio'
+$script:letraPestana = New-Object Drawing.Font('Segoe UI Semibold', 14)
+$script:letraPestanaInicio = New-Object Drawing.Font('Segoe UI Semibold', 11)
+
+function Show-Pestana($p, $g) {
+    $activa = $p.Tag -eq $script:pestana
+    $encima = $p.ClientRectangle.Contains($p.PointToClient([Windows.Forms.Cursor]::Position))
+    $s = $script:sitios[[string]$p.Tag]
+    $fondo = if ($activa) { $script:col.Fondo } elseif ($encima) { Get-Color '#475569' } else { $script:col.CabeceraBoton }
+    $w = $p.Width - 1
+    $h = $p.Height - 1
+    $g.Clear($script:col.Cabecera)
+    $g.SmoothingMode = 'AntiAlias'
+    $forma = New-Object Drawing.Drawing2D.GraphicsPath
+    $forma.AddLine(-1, 0, ($w - 20), 0)
+    $forma.AddArc(($w - 20), 0, 20, 20, 270, 90)
+    $forma.AddArc(($w - 20), ($h - 20), 20, 20, 0, 90)
+    $forma.AddLine(($w - 20), $h, -1, $h)
+    $forma.CloseFigure()
+    $pincel = New-Object Drawing.SolidBrush $fondo
+    $g.FillPath($pincel, $forma)
+    $pincel.Color = if ($s) { Get-Color $s.Fondo } else { $script:col.Acento }
+    $g.SetClip($forma)
+    $g.FillRectangle($pincel, $(if ($activa) { $w - 7 } else { 0 }), 0, $(if ($activa) { 8 } else { 6 }), $p.Height)
+    $g.ResetClip()
+    if ($p.Focused) {
+        $lapiz = New-Object Drawing.Pen($script:col.Azul, 2)
+        $g.DrawPath($lapiz, $forma)
+        $lapiz.Dispose()
+    }
+    $pincel.Dispose()
+    $forma.Dispose()
+
+    $colorNombre = if ($activa) { $script:col.Texto } else { $script:col.Blanco }
+    if (-not $s) {
+        $zona = New-Object Drawing.Rectangle(18, 0, ($w - 20), $p.Height)
+        [Windows.Forms.TextRenderer]::DrawText($g, [string]$p.Tag, $script:letraPestanaInicio, $zona, $colorNombre, [Windows.Forms.TextFormatFlags]'Left, VerticalCenter, NoPadding')
+        return
+    }
+    $ultimo = if ($script:sitioActual) { $script:sitioActual.Nombre } else { $script:ajustes.Sitio }
+    $detalle = if ($script:pestana -eq 'Inicio' -and $s.Nombre -eq $ultimo) { 'Usado la última vez' } else { $s.Detalle }
+    $colorDetalle = if ($activa) { $script:col.Suave } else { Get-Color '#CBD5E1' }
+    $zona = New-Object Drawing.Rectangle(18, 12, ($w - 20), 28)
+    [Windows.Forms.TextRenderer]::DrawText($g, $s.Nombre, $script:letraPestana, $zona, $colorNombre, [Windows.Forms.TextFormatFlags]'Left, VerticalCenter, NoPadding')
+    $zona = New-Object Drawing.Rectangle(18, 42, ($w - 24), ($h - 46))
+    [Windows.Forms.TextRenderer]::DrawText($g, $detalle, $script:letraPequena, $zona, $colorDetalle, [Windows.Forms.TextFormatFlags]'Left, Top, WordBreak, NoPadding')
 }
 
-$lblUrls = Add-Etiqueta $pnlDescargas 20 80 600 '' 'Top, Left' (New-Object Drawing.Font('Segoe UI Semibold', 11)) $script:col.Texto
+function Set-Pestana([string]$nombre) {
+    $script:pestana = $nombre
+    foreach ($p in $pestanas) {
+        $p.Width = if ($p.Tag -eq $nombre) { 158 } else { 142 }
+        $p.Invalidate()
+    }
+}
+
+[void](Add-Etiqueta $lateral 8 70 150 'Elige el sitio' 'Top, Left' $script:letraPequena (Get-Color '#94A3B8'))
+$pestanas = @()
+$y = 94
+foreach ($nombre in @('Inicio') + @($script:sitios.Keys)) {
+    if ($nombre -eq 'Inicio') { $p = Add-Control $lateral 'Button' 0 12 142 44 $nombre 'Top, Left' }
+    else { $p = Add-Control $lateral 'Button' 0 $y 142 88 $nombre 'Top, Left'; $y += 96 }
+    Set-Boton $p $script:col.Cabecera $script:col.Blanco $script:col.Cabecera $false
+    $p.Tag = $nombre
+    $p.Add_Paint({ param($origen, $e) Show-Pestana $origen $e.Graphics })
+    $p.Add_Click({ if ($this.Tag -eq 'Inicio') { Show-Inicio } else { Show-Sitio $this.Tag } })
+    $pestanas += $p
+}
+
+# Página de inicio. En el centro, un recuadro para pegar o soltar un enlace (el sitio se
+# reconoce solo) y los últimos vídeos. El bloque se queda centrado al cambiar el tamaño.
+$caja = Add-Control $pnlInicio 'Panel' 76 52 760 540 '' 'None'
+if ($form.Icon) {
+    $logo = Add-Control $caja 'PictureBox' 352 0 56 56 '' 'Top, Left'
+    $logo.Image = Get-ImagenIcono 56
+    $logo.SizeMode = 'Zoom'
+}
+$titulo = Add-Etiqueta $caja 0 62 760 '¿Qué quieres descargar?' 'Top, Left' (New-Object Drawing.Font('Segoe UI Semibold', 20)) $script:col.Texto
+$titulo.Height = 42
+$titulo.TextAlign = 'MiddleCenter'
+$sub = Add-Etiqueta $caja 0 106 760 'Pega un enlace y el programa reconoce el sitio, o elígelo tú en las pestañas de la derecha.' 'Top, Left' $null $script:col.Suave
+$sub.TextAlign = 'MiddleCenter'
+
+$tarjeta = Add-Control $caja 'Panel' 0 142 760 134 '' 'Top, Left'
+$tarjeta.BackColor = $script:col.Blanco
+$tarjeta.Add_Paint({
+    param($origen, $e)
+    $lapiz = New-Object Drawing.Pen((Get-Color '#93C5FD'), 2)
+    $lapiz.DashStyle = 'Dash'
+    $e.Graphics.DrawRectangle($lapiz, 1, 1, ($origen.Width - 3), ($origen.Height - 3))
+    $lapiz.Dispose()
+})
+$lblTarjeta = Add-Etiqueta $tarjeta 10 16 740 'Arrastra aquí un enlace desde el navegador' 'Top, Left' (New-Object Drawing.Font('Segoe UI Semibold', 12)) $script:col.Texto
+$lblTarjeta.Height = 26
+$lblTarjeta.TextAlign = 'MiddleCenter'
+$btnPegarInicio = Add-Boton $tarjeta 290 50 180 'Pegar enlace' 'Top, Left' $true
+$lblPista = Add-Etiqueta $tarjeta 10 98 740 '' 'Top, Left' $script:letraPequena $script:col.Suave
+$lblPista.TextAlign = 'MiddleCenter'
+
+[void](Add-Etiqueta $caja 0 296 400 'Últimos vídeos descargados' 'Top, Left' (New-Object Drawing.Font('Segoe UI Semibold', 11)) $script:col.Texto)
+$lblDoble = Add-Etiqueta $caja 460 298 300 'Doble clic para verlo' 'Top, Left' $script:letraPequena $script:col.Suave
+$lblDoble.TextAlign = 'TopRight'
+$ultimos = New-Lista
+$ultimos.ColumnHeadersVisible = $false
+$ultimos.MultiSelect = $false
+$ultimos.ScrollBars = 'None'
+Add-Columnas $ultimos @(@('Video', 'Vídeo', 0), @('Tamano', 'Tamaño', 100), @('Fecha', 'Fecha', 150))
+$marcoUltimos = Add-Marco $caja 0 324 760 172 'Top, Left' $ultimos 0
+$lblSinVideos = New-Object Windows.Forms.Label
+$lblSinVideos.Dock = 'Fill'
+$lblSinVideos.BackColor = $script:col.Blanco
+$lblSinVideos.ForeColor = $script:col.Suave
+$lblSinVideos.TextAlign = 'MiddleCenter'
+$lblSinVideos.Text = "Todavía no hay ninguno.`nCuando descargues un vídeo, saldrá aquí."
+$ultimos.Parent.Controls.Add($lblSinVideos)
+$lblSinVideos.BringToFront()
+$lblInicioCarpeta = Add-Etiqueta $caja 0 508 760 '' 'Top, Left' $script:letraPequena $script:col.Suave
+$lblInicioCarpeta.TextAlign = 'MiddleCenter'
+
+# Página de descargas.
+$lblUrls = Add-Etiqueta $pnlDescargas 20 16 600 '' 'Top, Left' (New-Object Drawing.Font('Segoe UI Semibold', 11)) $script:col.Texto
 $lblUrls.Height = 24
-[void](Add-Etiqueta $pnlDescargas 20 104 780 'Uno por línea. También puedes arrastrarlos a la ventana. Ctrl+Intro descarga.' 'Top, Left, Right' $script:letraPequena $script:col.Suave)
+[void](Add-Etiqueta $pnlDescargas 20 40 772 'Uno por línea. También puedes arrastrarlos a la ventana. Ctrl+Intro descarga.' 'Top, Left, Right' $script:letraPequena $script:col.Suave)
 $txtUrls = New-Object Windows.Forms.TextBox
 $txtUrls.Multiline = $true
 $txtUrls.ScrollBars = 'Vertical'
 $txtUrls.AcceptsReturn = $true
 $txtUrls.BorderStyle = 'None'
 $txtUrls.BackColor = $script:col.Blanco
-$marcoUrls = Add-Marco $pnlDescargas 20 130 780 84 'Top, Left, Right' $txtUrls 6
-$btnPegar = Add-Boton $pnlDescargas 810 130 90 'Pegar' 'Top, Right' $false
+$marcoUrls = Add-Marco $pnlDescargas 20 66 772 84 'Top, Left, Right' $txtUrls 6
+$btnPegar = Add-Boton $pnlDescargas 802 66 90 'Pegar' 'Top, Right' $false
 
-[void](Add-Etiqueta $pnlDescargas 20 226 160 'Calidad' 'Top, Left' $script:letraPequena $script:col.Suave)
-$cmbCalidad = Add-Control $pnlDescargas 'ComboBox' 20 248 170 28 '' 'Top, Left'
+[void](Add-Etiqueta $pnlDescargas 20 162 160 'Calidad' 'Top, Left' $script:letraPequena $script:col.Suave)
+$cmbCalidad = Add-Control $pnlDescargas 'ComboBox' 20 184 170 28 '' 'Top, Left'
 $cmbCalidad.DropDownStyle = 'DropDownList'
 $cmbCalidad.FlatStyle = 'Flat'
 $cmbCalidad.BackColor = $script:col.Blanco
@@ -820,70 +990,36 @@ $cmbCalidad.Add_DrawItem({
 foreach ($q in $script:calidades.Keys) { [void]$cmbCalidad.Items.Add($q) }
 $cmbCalidad.SelectedItem = $script:ajustes.Calidad
 
-[void](Add-Etiqueta $pnlDescargas 205 226 70 'A la vez' 'Top, Left' $script:letraPequena $script:col.Suave)
-$numMax = Add-Control $pnlDescargas 'NumericUpDown' 205 248 60 28 '' 'Top, Left'
+[void](Add-Etiqueta $pnlDescargas 205 162 70 'A la vez' 'Top, Left' $script:letraPequena $script:col.Suave)
+$numMax = Add-Control $pnlDescargas 'NumericUpDown' 205 184 60 28 '' 'Top, Left'
 $numMax.Minimum = 1
 $numMax.Maximum = 4
 $numMax.Value = $script:ajustes.ALaVez
 $numMax.BorderStyle = 'FixedSingle'
 
-[void](Add-Etiqueta $pnlDescargas 280 226 200 'Guardar en' 'Top, Left' $script:letraPequena $script:col.Suave)
+[void](Add-Etiqueta $pnlDescargas 280 162 200 'Guardar en' 'Top, Left' $script:letraPequena $script:col.Suave)
 $txtCarpeta = New-Object Windows.Forms.TextBox
 $txtCarpeta.ReadOnly = $true
 $txtCarpeta.BorderStyle = 'None'
 $txtCarpeta.BackColor = $script:col.Blanco
 $txtCarpeta.Text = $script:ajustes.Carpeta
-$marcoCarpeta = Add-Marco $pnlDescargas 280 247 420 30 'Top, Left, Right' $txtCarpeta 5
-$btnCarpeta = Add-Boton $pnlDescargas 710 247 90 'Cambiar' 'Top, Right' $false
-$btnAbrir = Add-Boton $pnlDescargas 810 247 90 'Abrir' 'Top, Right' $false
+$marcoCarpeta = Add-Marco $pnlDescargas 280 183 412 30 'Top, Left, Right' $txtCarpeta 5
+$btnCarpeta = Add-Boton $pnlDescargas 702 183 90 'Cambiar' 'Top, Right' $false
+$btnAbrir = Add-Boton $pnlDescargas 802 183 90 'Abrir' 'Top, Right' $false
 $btnCarpeta.Height = 30
 $btnAbrir.Height = 30
 
-$btnDescargar = Add-Boton $pnlDescargas 20 294 150 'Descargar' 'Top, Left' $true
-$btnCancelar = Add-Boton $pnlDescargas 180 294 170 'Cancelar selección' 'Top, Left' $false
-$btnReintentar = Add-Boton $pnlDescargas 360 294 180 'Reintentar selección' 'Top, Left' $false
-$btnQuitar = Add-Boton $pnlDescargas 740 294 160 'Quitar terminadas' 'Top, Right' $false
+$btnDescargar = Add-Boton $pnlDescargas 20 230 150 'Descargar' 'Top, Left' $true
+$btnCancelar = Add-Boton $pnlDescargas 180 230 170 'Cancelar selección' 'Top, Left' $false
+$btnReintentar = Add-Boton $pnlDescargas 360 230 180 'Reintentar selección' 'Top, Left' $false
+$btnQuitar = Add-Boton $pnlDescargas 732 230 160 'Quitar terminadas' 'Top, Right' $false
 
-$grid = New-Object Windows.Forms.DataGridView
-$grid.BorderStyle = 'None'
-$grid.BackgroundColor = $script:col.Blanco
-$grid.AllowUserToAddRows = $false
-$grid.AllowUserToDeleteRows = $false
-$grid.AllowUserToResizeRows = $false
-$grid.ReadOnly = $true
-$grid.RowHeadersVisible = $false
-$grid.SelectionMode = 'FullRowSelect'
-$grid.CellBorderStyle = 'SingleHorizontal'
-$grid.GridColor = $script:col.Linea
-$grid.RowTemplate.Height = 34
-$grid.EnableHeadersVisualStyles = $false
-$grid.ColumnHeadersBorderStyle = 'None'
-$grid.ColumnHeadersHeightSizeMode = 'DisableResizing'
-$grid.ColumnHeadersHeight = 36
-$grid.ColumnHeadersDefaultCellStyle.BackColor = $script:col.Gris
-$grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = $script:col.Gris
-$grid.ColumnHeadersDefaultCellStyle.ForeColor = $script:col.Suave
-$grid.ColumnHeadersDefaultCellStyle.Font = $script:letraFuerte
-$grid.ColumnHeadersDefaultCellStyle.Padding = New-Object Windows.Forms.Padding(6, 0, 6, 0)
-$grid.DefaultCellStyle.Padding = New-Object Windows.Forms.Padding(6, 0, 6, 0)
-$grid.DefaultCellStyle.ForeColor = $script:col.Texto
-$grid.DefaultCellStyle.SelectionBackColor = $script:col.Seleccion
-$grid.DefaultCellStyle.SelectionForeColor = $script:col.Texto
-$columnas = @(@('Numero', '#', 44), @('Sitio', 'Sitio', 80), @('Video', 'Vídeo', 0), @('Estado', 'Estado', 125), @('Progreso', 'Progreso', 150),
-              @('Tamano', 'Tamaño', 95), @('Velocidad', 'Velocidad', 100), @('Queda', 'Queda', 70))
-foreach ($c in $columnas) {
-    $columna = New-Object Windows.Forms.DataGridViewTextBoxColumn
-    $columna.Name = $c[0]
-    $columna.HeaderText = $c[1]
-    $columna.SortMode = 'NotSortable'
-    if ($c[2] -eq 0) { $columna.AutoSizeMode = 'Fill' } else { $columna.Width = $c[2] }
-    [void]$grid.Columns.Add($columna)
-}
-# Evita el parpadeo al actualizar las barras.
-[Windows.Forms.DataGridView].GetProperty('DoubleBuffered', [Reflection.BindingFlags]'Instance, NonPublic').SetValue($grid, $true, $null)
-$marcoGrid = Add-Marco $pnlDescargas 20 344 880 216 'Top, Bottom, Left, Right' $grid 0
+$grid = New-Lista
+Add-Columnas $grid @(@('Numero', '#', 44), @('Sitio', 'Sitio', 80), @('Video', 'Vídeo', 0), @('Estado', 'Estado', 125), @('Progreso', 'Progreso', 150),
+                      @('Tamano', 'Tamaño', 95), @('Velocidad', 'Velocidad', 100), @('Queda', 'Queda', 70))
+$marcoGrid = Add-Marco $pnlDescargas 20 280 872 224 'Top, Bottom, Left, Right' $grid 0
 
-$lblEstado = Add-Etiqueta $pnlDescargas 20 570 880 'Pega los enlaces y pulsa Descargar.' 'Bottom, Left, Right' $script:letraFuerte $script:col.Texto
+$lblEstado = Add-Etiqueta $pnlDescargas 20 514 872 'Pega los enlaces y pulsa Descargar.' 'Bottom, Left, Right' $script:letraFuerte $script:col.Texto
 $txtLog = New-Object Windows.Forms.TextBox
 $txtLog.Multiline = $true
 $txtLog.ScrollBars = 'Vertical'
@@ -892,7 +1028,7 @@ $txtLog.BorderStyle = 'None'
 $txtLog.BackColor = $script:col.Gris
 $txtLog.ForeColor = Get-Color '#374151'
 $txtLog.Font = $script:letraPequena
-$marcoLog = Add-Marco $pnlDescargas 20 596 880 88 'Bottom, Left, Right' $txtLog 6
+$marcoLog = Add-Marco $pnlDescargas 20 540 872 88 'Bottom, Left, Right' $txtLog 6
 
 # Menú del clic derecho sobre la lista.
 $menu = New-Object Windows.Forms.ContextMenuStrip
@@ -910,17 +1046,29 @@ $grid.ContextMenuStrip = $menu
 function Show-Sitio([string]$nombre) {
     $s = $script:sitios[$nombre]
     $script:sitioActual = $s
-    foreach ($rb in $botonesSitio) {
-        $activo = $rb.Tag -eq $nombre
-        $rb.Checked = $activo
-        $rb.ForeColor = if ($activo) { [Drawing.Color]::FromName($script:sitios[$rb.Tag].Letra) } else { $script:col.Blanco }
-    }
+    Set-Pestana $nombre
     $lblUrls.Text = "Enlaces de $nombre"
+    $lblUrls.ForeColor = Get-Color $s.Tinta
     $script:tituloBase = "Descargador de vídeos · $nombre"
     $form.Text = $script:tituloBase
     $pnlInicio.Visible = $false
     $pnlDescargas.Visible = $true
     [void]$txtUrls.Focus()
+    $txtUrls.Select($txtUrls.TextLength, 0)
+}
+
+function Show-Inicio {
+    # Las descargas en marcha siguen: solo cambia la página que se ve.
+    Set-Pestana 'Inicio'
+    $script:tituloBase = 'Descargador de vídeos'
+    $form.Text = $script:tituloBase
+    $lblPista.ForeColor = $script:col.Suave
+    $lblPista.Text = 'También vale Ctrl+V. Sirven enlaces de ok.ru, Yandex y YouTube.'
+    Update-Ultimos
+    $pnlDescargas.Visible = $false
+    $pnlInicio.Visible = $true
+    $ultimos.ClearSelection()
+    [void]$btnPegarInicio.Focus()
 }
 
 $timer = New-Object Windows.Forms.Timer
@@ -951,19 +1099,37 @@ $txtUrls.Add_KeyDown({
     if ($e.Control -and $e.KeyCode -eq 'Return') { $e.SuppressKeyPress = $true; Add-Enlaces }
 })
 
+$btnPegarInicio.Add_Click({ Add-DesdeInicio ([Windows.Forms.Clipboard]::GetText()) })
+$form.Add_KeyDown({
+    param($origen, $e)
+    if ($pnlInicio.Visible -and $e.Control -and $e.KeyCode -eq 'V') { $e.SuppressKeyPress = $true; Add-DesdeInicio ([Windows.Forms.Clipboard]::GetText()) }
+})
+$ultimos.Add_CellDoubleClick({
+    param($origen, $e)
+    if ($e.RowIndex -lt 0) { return }
+    $ruta = [string]$ultimos.Rows[$e.RowIndex].Tag
+    if (Test-Path -LiteralPath $ruta) { Start-Process -FilePath $ruta } else { Update-Ultimos }
+})
+
 # Arrastrar enlaces desde el navegador a la ventana.
+$aceptarTexto = {
+    param($origen, $e)
+    if ($e.Data.GetDataPresent([Windows.Forms.DataFormats]::UnicodeText) -or $e.Data.GetDataPresent([Windows.Forms.DataFormats]::Text)) { $e.Effect = 'Copy' }
+}
+function Get-TextoSoltado($e) {
+    $texto = [string]$e.Data.GetData([Windows.Forms.DataFormats]::UnicodeText)
+    if (-not $texto) { $texto = [string]$e.Data.GetData([Windows.Forms.DataFormats]::Text) }
+    return $texto
+}
 foreach ($c in @($pnlDescargas, $txtUrls, $grid, $lblUrls)) {
     $c.AllowDrop = $true
-    $c.Add_DragEnter({
-        param($origen, $e)
-        if ($e.Data.GetDataPresent([Windows.Forms.DataFormats]::UnicodeText) -or $e.Data.GetDataPresent([Windows.Forms.DataFormats]::Text)) { $e.Effect = 'Copy' }
-    })
-    $c.Add_DragDrop({
-        param($origen, $e)
-        $texto = [string]$e.Data.GetData([Windows.Forms.DataFormats]::UnicodeText)
-        if (-not $texto) { $texto = [string]$e.Data.GetData([Windows.Forms.DataFormats]::Text) }
-        Add-TextoEnlaces $texto
-    })
+    $c.Add_DragEnter($aceptarTexto)
+    $c.Add_DragDrop({ param($origen, $e) Add-TextoEnlaces (Get-TextoSoltado $e) })
+}
+foreach ($c in @($pnlInicio, $caja, $tarjeta, $lblTarjeta, $lblPista, $btnPegarInicio, $ultimos, $lblSinVideos)) {
+    $c.AllowDrop = $true
+    $c.Add_DragEnter($aceptarTexto)
+    $c.Add_DragDrop({ param($origen, $e) Add-DesdeInicio (Get-TextoSoltado $e) })
 }
 
 $grid.Add_CellDoubleClick({
@@ -1028,6 +1194,8 @@ $script:aviso.Add_BalloonTipClicked({
 $script:aviso.Add_BalloonTipClosed({ $script:aviso.Visible = $false })
 
 if ($script:ajustes.Ancho) { $form.Size = New-Object Drawing.Size($script:ajustes.Ancho, $script:ajustes.Alto) }
+Show-Inicio
+$form.Add_Shown({ $ultimos.ClearSelection() })
 $form.Add_Shown({ if ($script:ajustes.Maximizada) { $form.WindowState = 'Maximized' } })
 $form.Add_FormClosing({
     param($origen, $e)

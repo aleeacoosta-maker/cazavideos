@@ -2,9 +2,19 @@
 
 Qué cambió en cada versión, de la más nueva a la más antigua. El código de las anteriores está en [versiones-anteriores](versiones-anteriores); para usar una, copia dentro de su carpeta los `.exe` que pide el [README](README.md).
 
+## v4 · Pestañas a la derecha y página de inicio
+
+23 de diciembre de 2026 · Versión actual
+
+- El sitio se elige en unas pestañas a la derecha, siempre a la vista.
+- Página de inicio que reconoce de qué sitio es un enlace.
+- Lista de los últimos vídeos descargados.
+
+![Los sitios pasan a ser pestañas](capturas/v4.png)
+
 ## v3 · Aspecto moderno y ajustes que se recuerdan
 
-18 a 20 de diciembre de 2026 · Versión actual
+18 a 20 de diciembre de 2026 · [Código de esta versión](versiones-anteriores/v3)
 
 - Colores, botones y tabla nuevos.
 - Recuerda la carpeta, la calidad y el tamaño de la ventana.
