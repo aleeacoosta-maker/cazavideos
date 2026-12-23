@@ -2,9 +2,20 @@
 
 Qué cambió en cada versión, de la más nueva a la más antigua. El código de las anteriores está en [versiones-anteriores](versiones-anteriores); para usar una, copia dentro de su carpeta los `.exe` que pide el [README](README.md).
 
-## v6 · Cuadro de texto para los enlaces
+## v7 · Pausar, reanudar y elegir la calidad en el inicio
 
 23 de diciembre de 2026 · Versión actual
+
+- Botones para pausar, reanudar y cancelar una descarga o todas.
+- La lista de descargas se ve en el inicio, con la calidad real de cada vídeo.
+- Al reanudar se pide el mismo formato que la primera vez: YouTube no siempre ofrece los mismos y la descarga empezaba de cero.
+- El motivo de un error se ve al pasar el ratón por encima.
+
+![Una descarga en pausa y otra terminada](capturas/v7.png)
+
+## v6 · Cuadro de texto para los enlaces
+
+23 de diciembre de 2026 · [Código de esta versión](versiones-anteriores/v6)
 
 - El botón de pegar se cambia por un cuadro donde se ven los enlaces.
 - Dice cuántos enlaces hay de cada sitio.
