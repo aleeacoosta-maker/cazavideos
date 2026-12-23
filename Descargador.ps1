@@ -334,34 +334,81 @@ function Update-Resumen {
 
 # --- Acciones ---
 
-function Add-TextoEnlaces([string]$texto) {
+function Add-TextoEnlaces($cuadro, [string]$texto) {
     # Para el botón Pegar y para los enlaces arrastrados a la ventana.
     $texto = $texto.Trim()
     if (-not $texto) { return }
-    if ($txtUrls.Text.Trim()) { $txtUrls.AppendText([Environment]::NewLine + $texto) } else { $txtUrls.Text = $texto }
-    $txtUrls.SelectionStart = $txtUrls.TextLength
-    [void]$txtUrls.Focus()
+    if ($cuadro.Text.Trim()) { $cuadro.AppendText([Environment]::NewLine + $texto) } else { $cuadro.Text = $texto }
+    $cuadro.SelectionStart = $cuadro.TextLength
+    [void]$cuadro.Focus()
 }
 
-function Add-DesdeInicio([string]$texto) {
-    # Enlaces pegados o soltados en la página de inicio: se abre la pestaña del sitio
-    # del primero, con los enlaces ya puestos. Lo que no sea un enlace se descarta.
-    $enlaces = @()
-    $sitio = $null
-    foreach ($t in ($texto -split '\s+')) {
+function Split-Pegados($cuadro) {
+    # Al pegar un enlace detrás de otro quedan juntos: cada uno pasa a su línea. Tras un
+    # "=" no se separa, porque ahí la dirección forma parte del enlace.
+    $bien = $cuadro.Text -replace '(?<!\r)\n', "`r`n" -replace '(?<=[^\s=])(?=https?://)', "`r`n"
+    if ($bien -ceq $cuadro.Text) { return }
+    $cuadro.Text = $bien
+    $cuadro.Select($cuadro.TextLength, 0)
+    $cuadro.ScrollToCaret()
+}
+
+function Get-EnlacesInicio {
+    # Lo escrito en el inicio, separado en enlaces que se reconocen y enlaces que no.
+    # Las palabras sueltas se ignoran: al compartir, muchas webs copian también el título.
+    $r = [pscustomobject]@{ Buenos = @(); Raros = @() }
+    foreach ($t in ($txtInicio.Text -split '\s+')) {
         if ($t -eq '') { continue }
-        $suyo = $script:sitios.Values | Where-Object { & $_.Funcion $t } | Select-Object -First 1
-        if (-not $suyo) { continue }
-        if (-not $sitio) { $sitio = $suyo }
-        $enlaces += $t
+        $e = $null
+        foreach ($s in $script:sitios.Values) {
+            $e = & $s.Funcion $t
+            if ($e) { $r.Buenos += [pscustomobject]@{ Sitio = $s; Enlace = $e }; break }
+        }
+        if (-not $e -and $t -match '^(https?://|www\.)|^[\w-]+(\.[\w-]+)+/') { $r.Raros += $t }
     }
-    if ($sitio) {
-        Show-Sitio $sitio.Nombre
-        Add-TextoEnlaces ($enlaces -join [Environment]::NewLine)
+    return $r
+}
+
+function Update-Pista {
+    # Debajo del cuadro se dice de qué sitios son los enlaces, según se pegan.
+    $hay = $txtInicio.Text.Trim()
+    $lblHueco.Visible = $txtInicio.TextLength -eq 0
+    $r = Get-EnlacesInicio
+    $lblPista.ForeColor = if (-not $hay) { $script:col.Suave } elseif ($r.Buenos) { Get-Color '#15803D' } else { Get-Color '#B91C1C' }
+    if (-not $hay) { $lblPista.Text = "Sirven enlaces de $script:nombresSitios."; return }
+    if (-not $r.Buenos) { $lblPista.Text = 'Eso no es un enlace a un vídeo de los sitios de la derecha.'; return }
+    $grupos = @($r.Buenos | Group-Object { $_.Sitio.Nombre })
+    $total = $r.Buenos.Count
+    $texto = if ($grupos.Count -eq 1) { "$total $(if ($total -eq 1) { 'enlace' } else { 'enlaces' }) de $($grupos[0].Name)." }
+    else {
+        $partes = @($grupos | ForEach-Object { "$($_.Count) de $($_.Name)" })
+        "$total enlaces: $(($partes | Select-Object -SkipLast 1) -join ', ') y $($partes[-1])."
+    }
+    if ($r.Raros.Count -eq 1) { $texto += ' Hay 1 que no se reconoce.' } elseif ($r.Raros) { $texto += " Hay $($r.Raros.Count) que no se reconocen." }
+    $lblPista.Text = $texto
+}
+
+function Add-DesdeInicio {
+    # Descarga todo lo pegado en el inicio, aunque sea de sitios distintos, y abre la
+    # página de descargas. Lo que no se reconoce se queda en el cuadro para corregirlo.
+    $r = Get-EnlacesInicio
+    if (-not $r.Buenos) {
+        if (-not $txtInicio.Text.Trim()) { $lblPista.ForeColor = Get-Color '#B91C1C'; $lblPista.Text = 'Pega primero un enlace en el cuadro.' }
+        [void]$txtInicio.Focus()
         return
     }
-    $lblPista.ForeColor = Get-Color '#B91C1C'
-    $lblPista.Text = if ($texto.Trim()) { 'Eso no es un enlace a un vídeo de los sitios de la derecha.' } else { 'No hay ningún enlace copiado. Cópialo en el navegador y vuelve a pulsar.' }
+    foreach ($s in @($r.Buenos | ForEach-Object { $_.Sitio } | Select-Object -Unique)) { if (-not (Test-Necesita $s)) { return } }
+    $carpeta = $txtCarpeta.Text
+    if (-not (Test-Carpeta $carpeta)) { return }
+    $alto = $script:calidades[[string]$cmbCalidad.SelectedItem]
+    foreach ($x in $r.Buenos) { [void](Add-Descarga $x.Sitio $x.Enlace $carpeta $alto '') }
+    foreach ($x in $r.Raros) { Write-Registro "No se reconoce, sigue en Inicio: $x" }
+    $txtInicio.Text = $r.Raros -join [Environment]::NewLine
+    Show-Sitio $r.Buenos[0].Sitio.Nombre
+}
+
+function Update-DondeGuarda {
+    $lblInicioCarpeta.Text = "Los vídeos se guardarán en $($txtCarpeta.Text)  ·  Calidad: $($cmbCalidad.SelectedItem)"
 }
 
 function Update-Ultimos {
@@ -970,7 +1017,7 @@ foreach ($nombre in @('Inicio') + @($script:sitios.Keys)) {
     $pestanas += $p
 }
 
-# Página de inicio. En el centro, un recuadro para pegar o soltar un enlace (el sitio se
+# Página de inicio. En el centro, un cuadro de texto para los enlaces (el sitio se
 # reconoce solo) y los últimos vídeos. El bloque se queda centrado al cambiar el tamaño.
 $caja = Add-Control $pnlInicio 'Panel' 76 52 760 540 '' 'None'
 if ($form.Icon) {
@@ -981,24 +1028,31 @@ if ($form.Icon) {
 $titulo = Add-Etiqueta $caja 0 62 760 '¿Qué quieres descargar?' 'Top, Left' (New-Object Drawing.Font('Segoe UI Semibold', 20)) $script:col.Texto
 $titulo.Height = 42
 $titulo.TextAlign = 'MiddleCenter'
-$sub = Add-Etiqueta $caja 0 106 760 'Pega un enlace y el programa reconoce el sitio, o elígelo tú en las pestañas de la derecha.' 'Top, Left' $null $script:col.Suave
+$sub = Add-Etiqueta $caja 0 106 760 'Pega uno o varios enlaces, aunque sean de sitios distintos: el programa los reconoce.' 'Top, Left' $null $script:col.Suave
 $sub.TextAlign = 'MiddleCenter'
 
 $tarjeta = Add-Control $caja 'Panel' 0 142 760 134 '' 'Top, Left'
-$tarjeta.BackColor = $script:col.Blanco
-$tarjeta.Add_Paint({
+$txtInicio = New-Object Windows.Forms.TextBox
+$txtInicio.Multiline = $true
+$txtInicio.ScrollBars = 'Vertical'
+$txtInicio.AcceptsReturn = $true
+$txtInicio.BorderStyle = 'None'
+$txtInicio.BackColor = $script:col.Blanco
+$marcoInicio = Add-Marco $tarjeta 0 0 760 90 'Top, Left' $txtInicio 7
+$marcoInicio.BackColor = Get-Color '#93C5FD'
+$marcoInicio.Padding = New-Object Windows.Forms.Padding 2
+# Texto gris mientras está vacío. Va desactivado para que el ratón lo atraviese: así el
+# clic, el menú de pegar y lo que se arrastra llegan al cuadro.
+$lblHueco = Add-Control $txtInicio 'Panel' 5 0 600 40 '' 'Top, Left'
+$lblHueco.Enabled = $false
+$lblHueco.Add_Paint({
     param($origen, $e)
-    $lapiz = New-Object Drawing.Pen((Get-Color '#93C5FD'), 2)
-    $lapiz.DashStyle = 'Dash'
-    $e.Graphics.DrawRectangle($lapiz, 1, 1, ($origen.Width - 3), ($origen.Height - 3))
-    $lapiz.Dispose()
+    [Windows.Forms.TextRenderer]::DrawText($e.Graphics, "Pega aquí tus enlaces (Ctrl+V), uno por línea.`nTambién puedes arrastrarlos desde el navegador.", $script:letra, $origen.ClientRectangle, $script:col.Suave, [Windows.Forms.TextFormatFlags]'Left, Top, NoPadding')
 })
-$lblTarjeta = Add-Etiqueta $tarjeta 10 16 740 'Arrastra aquí un enlace desde el navegador' 'Top, Left' (New-Object Drawing.Font('Segoe UI Semibold', 12)) $script:col.Texto
-$lblTarjeta.Height = 26
-$lblTarjeta.TextAlign = 'MiddleCenter'
-$btnPegarInicio = Add-Boton $tarjeta 290 50 180 'Pegar enlace' 'Top, Left' $true
-$lblPista = Add-Etiqueta $tarjeta 10 98 740 '' 'Top, Left' $script:letraPequena $script:col.Suave
-$lblPista.TextAlign = 'MiddleCenter'
+$lblPista = Add-Control $tarjeta 'Label' 0 98 596 36 '' 'Top, Left'
+$lblPista.Font = $script:letraPequena
+$lblPista.TextAlign = 'MiddleLeft'
+$btnInicio = Add-Boton $tarjeta 610 98 150 'Descargar' 'Top, Left' $true
 
 [void](Add-Etiqueta $caja 0 296 400 'Últimos vídeos descargados' 'Top, Left' (New-Object Drawing.Font('Segoe UI Semibold', 11)) $script:col.Texto)
 $lblDoble = Add-Etiqueta $caja 460 298 300 'Doble clic para verlo' 'Top, Left' $script:letraPequena $script:col.Suave
@@ -1019,6 +1073,7 @@ $ultimos.Parent.Controls.Add($lblSinVideos)
 $lblSinVideos.BringToFront()
 $lblInicioCarpeta = Add-Etiqueta $caja 0 508 760 '' 'Top, Left' $script:letraPequena $script:col.Suave
 $lblInicioCarpeta.TextAlign = 'MiddleCenter'
+$lblInicioCarpeta.AutoEllipsis = $true
 
 # Página de descargas.
 $lblUrls = Add-Etiqueta $pnlDescargas 20 16 600 '' 'Top, Left' (New-Object Drawing.Font('Segoe UI Semibold', 11)) $script:col.Texto
@@ -1126,20 +1181,20 @@ function Show-Inicio {
     Set-Pestana 'Inicio'
     $script:tituloBase = 'Descargador de vídeos'
     $form.Text = $script:tituloBase
-    $lblPista.ForeColor = $script:col.Suave
-    $lblPista.Text = "También vale Ctrl+V. Sirven enlaces de $script:nombresSitios."
+    Update-Pista
     Update-Ultimos
     $pnlDescargas.Visible = $false
     $pnlInicio.Visible = $true
     $ultimos.ClearSelection()
-    [void]$btnPegarInicio.Focus()
+    [void]$txtInicio.Focus()
+    $txtInicio.Select($txtInicio.TextLength, 0)
 }
 
 $timer = New-Object Windows.Forms.Timer
 $timer.Interval = 150
 
 $btnDescargar.Add_Click({ Add-Enlaces })
-$btnPegar.Add_Click({ Add-TextoEnlaces ([Windows.Forms.Clipboard]::GetText()) })
+$btnPegar.Add_Click({ Add-TextoEnlaces $txtUrls ([Windows.Forms.Clipboard]::GetText()) })
 $btnCancelar.Add_Click({ foreach ($d in Get-Seleccion) { Stop-Descarga $d } })
 $btnReintentar.Add_Click({ Restart-Seleccionadas })
 $btnQuitar.Add_Click({ Remove-Descargas $script:descargas })
@@ -1156,17 +1211,29 @@ $btnCarpeta.Add_Click({
     if ($dlg.ShowDialog($form) -eq 'OK') { $txtCarpeta.Text = $dlg.SelectedPath; Save-Ajustes }
     $dlg.Dispose()
 })
-$txtCarpeta.Add_TextChanged({ $lblInicioCarpeta.Text = "Los vídeos se guardarán en $($txtCarpeta.Text)" })
-$lblInicioCarpeta.Text = "Los vídeos se guardarán en $($txtCarpeta.Text)"
+$txtCarpeta.Add_TextChanged({ Update-DondeGuarda })
+$cmbCalidad.Add_SelectedIndexChanged({ Update-DondeGuarda })
+Update-DondeGuarda
+$txtUrls.Add_TextChanged({ Split-Pegados $txtUrls })
 $txtUrls.Add_KeyDown({
     param($origen, $e)
     if ($e.Control -and $e.KeyCode -eq 'Return') { $e.SuppressKeyPress = $true; Add-Enlaces }
 })
 
-$btnPegarInicio.Add_Click({ Add-DesdeInicio ([Windows.Forms.Clipboard]::GetText()) })
+$btnInicio.Add_Click({ Add-DesdeInicio })
+$txtInicio.Add_TextChanged({ Split-Pegados $txtInicio; Update-Pista })
+$txtInicio.Add_KeyDown({
+    param($origen, $e)
+    if ($e.Control -and $e.KeyCode -eq 'Return') { $e.SuppressKeyPress = $true; Add-DesdeInicio }
+})
 $form.Add_KeyDown({
     param($origen, $e)
-    if ($pnlInicio.Visible -and $e.Control -and $e.KeyCode -eq 'V') { $e.SuppressKeyPress = $true; Add-DesdeInicio ([Windows.Forms.Clipboard]::GetText()) }
+    # Ctrl+V en cualquier parte del inicio pega en el cuadro.
+    if ($pnlInicio.Visible -and $e.Control -and $e.KeyCode -eq 'V' -and -not $txtInicio.Focused) {
+        $e.SuppressKeyPress = $true
+        [void]$txtInicio.Focus()
+        $txtInicio.Paste()
+    }
 })
 $ultimos.Add_CellDoubleClick({
     param($origen, $e)
@@ -1188,12 +1255,12 @@ function Get-TextoSoltado($e) {
 foreach ($c in @($pnlDescargas, $txtUrls, $grid, $lblUrls)) {
     $c.AllowDrop = $true
     $c.Add_DragEnter($aceptarTexto)
-    $c.Add_DragDrop({ param($origen, $e) Add-TextoEnlaces (Get-TextoSoltado $e) })
+    $c.Add_DragDrop({ param($origen, $e) Add-TextoEnlaces $txtUrls (Get-TextoSoltado $e) })
 }
-foreach ($c in @($pnlInicio, $caja, $tarjeta, $lblTarjeta, $lblPista, $btnPegarInicio, $ultimos, $lblSinVideos)) {
+foreach ($c in @($pnlInicio, $caja, $tarjeta, $txtInicio, $lblPista, $btnInicio, $ultimos, $lblSinVideos)) {
     $c.AllowDrop = $true
     $c.Add_DragEnter($aceptarTexto)
-    $c.Add_DragDrop({ param($origen, $e) Add-DesdeInicio (Get-TextoSoltado $e) })
+    $c.Add_DragDrop({ param($origen, $e) Add-TextoEnlaces $txtInicio (Get-TextoSoltado $e) })
 }
 
 $grid.Add_CellDoubleClick({

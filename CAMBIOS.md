@@ -2,9 +2,20 @@
 
 Qué cambió en cada versión, de la más nueva a la más antigua. El código de las anteriores está en [versiones-anteriores](versiones-anteriores); para usar una, copia dentro de su carpeta los `.exe` que pide el [README](README.md).
 
-## v5 · TikTok, Twitch y Archive.org
+## v6 · Cuadro de texto para los enlaces
 
 23 de diciembre de 2026 · Versión actual
+
+- El botón de pegar se cambia por un cuadro donde se ven los enlaces.
+- Dice cuántos enlaces hay de cada sitio.
+- Descarga a la vez enlaces de sitios distintos.
+- Si se pegan dos enlaces seguidos, cada uno pasa a su línea.
+
+![Los enlaces se ven al pegarlos](capturas/v6.png)
+
+## v5 · TikTok, Twitch y Archive.org
+
+23 de diciembre de 2026 · [Código de esta versión](versiones-anteriores/v5)
 
 - Tres sitios nuevos, cada uno con su pestaña.
 - En TikTok elige el formato que Windows 10 abre sin instalar nada.
